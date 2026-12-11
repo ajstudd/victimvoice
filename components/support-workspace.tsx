@@ -839,14 +839,6 @@ function CaseWorkspace({
             </li>
           </ul>
         </div>
-        <div className="support-context-bottom">
-          <Shield size={22} />
-          <strong>Minimum access. Human support.</strong>
-          <p>
-            Personal contact details are hidden. Evidence access and team
-            actions are recorded. Browser screenshots cannot be blocked.
-          </p>
-        </div>
       </aside>
     </>
   );

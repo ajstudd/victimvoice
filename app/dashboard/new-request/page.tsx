@@ -1,12 +1,13 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { LockKeyhole, Send } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { createRequest } from "@/lib/requests";
 import { DashboardShell } from "@/components/dashboard-shell";
-import { PILOT_REGIONS } from "@/shared/sos";
+import { supportRpc } from "@/lib/support";
+import type { OperatingScope } from "@/lib/workforce";
 import { TOPICS, URGENCY } from "@/shared/support-copy";
 
 export default function NewRequest() {
@@ -16,8 +17,18 @@ export default function NewRequest() {
   const [topic, setTopic] = useState("other");
   const [urgency, setUrgency] = useState("medium");
   const [scopeId, setScopeId] = useState("");
+  const [areas, setAreas] = useState<OperatingScope[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let active = true;
+    void supportRpc<OperatingScope[]>("vv2_scopes")
+      .then((areas) => { if (active) setAreas(areas); })
+      .catch(() => { if (active) setAreas([]); });
+    return () => { active = false; };
+  }, [isAuthenticated]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -33,10 +44,14 @@ export default function NewRequest() {
         scopeId: scopeId || null,
       });
       router.replace(`/dashboard/requests?id=${id}`);
-    } catch {
-      setError(
-        "Your message couldn’t be sent. Please check your connection and try again.",
-      );
+    } catch (cause) {
+      if ((cause as Error).message === "Choose an active service area") {
+        setAreas((areas) => areas.filter((area) => area.id !== scopeId));
+        setScopeId("");
+        setError("Your selected area is unavailable. Choose another area or send without one.");
+      } else {
+        setError("Your message couldn’t be sent. Please check your connection and try again.");
+      }
       setSending(false);
     }
   }
@@ -129,7 +144,7 @@ export default function NewRequest() {
             style={{ display: "block", padding: 12, width: "100%" }}
           >
             <option value="">Not sure / another area</option>
-            {PILOT_REGIONS.map((r) => (
+            {areas.map((r) => (
               <option key={r.id} value={r.id}>
                 {r.name}
               </option>

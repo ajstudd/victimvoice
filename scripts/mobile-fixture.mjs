@@ -35,6 +35,7 @@ http.createServer(async(req,res)=>{
  }
  if(url.pathname.startsWith('/rest/v1/rpc/')){
   const name=url.pathname.split('/').pop();
+  if(name==='vv2_scopes'){send([{id:'bhopal',name:'Bhopal'},{id:'bhubaneswar',name:'Bhubaneswar'},{id:'tripura',name:'Tripura'}]);return;}
   if(name==='vv2_volunteer_profile'){send(application?{application}:null);return;}
   if(name==='vv2_apply_volunteer'){application={display_name:args.p_name,status:'submitted',scope_id:args.p_scope,field_status:'pending',decision_reason:null};send(null);return;}
   if(name==='vv2_correct_application'){if(application)application.status='submitted';send(null);return;}

@@ -589,21 +589,6 @@
   margin-right: 5px;
   vertical-align: middle;
 }
-.support-context-bottom {
-  border-top: 1px solid var(--support-line);
-  margin-top: 20px;
-  padding-top: 24px;
-  color: #76617f;
-}
-.support-context-bottom strong {
-  display: block;
-  font-size: 11px;
-  margin: 12px 0 7px;
-}
-.support-context-bottom p {
-  font-size: 12px;
-  line-height: 1.8;
-}
 .support-case-footer {
   border-top: 1px solid var(--support-line);
   display: flex;

@@ -1653,3 +1653,64 @@ body:has(.staff-auth) {
 
 .join-page :focus-visible,.staff-route-status :focus-visible{outline:3px solid #9c88ae;outline-offset:3px}
 .join-card .staff-auth{display:block;width:100%;max-width:100%;margin:0;padding:0}.join-card .staff-auth-intro{display:none}.join-card .staff-auth-card{padding:22px;box-shadow:none;background:#fbf9fd}.join-card .auth-qr{max-width:100%}
+
+.tm-areas > .tm-banner,
+.tm-areas > .tm-alert,
+.tm-areas > .tm-areas-empty {
+  margin: 0 24px 24px;
+}
+.tm-area-list > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 24px;
+  border-top: 1px solid var(--tm-line);
+}
+.tm-area-list strong,
+.tm-area-list p {
+  overflow-wrap: anywhere;
+}
+.tm-area-list p {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--tm-muted);
+}
+.tm-area-list .tm-actions {
+  flex-shrink: 0;
+}
+.tm-area-retired {
+  display: inline-block;
+  margin-inline-start: 8px;
+  font-size: 12px;
+  color: var(--tm-muted);
+}
+.tm-area-dialog {
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+}
+.tm-area-dialog .tm-form fieldset {
+  min-width: 0;
+}
+.tm-area-dialog .tm-button-secondary {
+  color: #533e61;
+  background: #f1ecf4;
+}
+.tm-area-impact {
+  padding: 12px;
+  border: 1px solid #e4dcea;
+  border-radius: 10px;
+}
+.tm-area-impact ul {
+  list-style: disc;
+  padding-inline-start: 20px;
+}
+@media (max-width: 600px) {
+  .tm-area-list > li {
+    flex-wrap: wrap;
+    padding-inline: 0;
+  }
+  .tm-areas > .tm-panel-heading {
+    padding: 0 0 16px;
+  }
+}

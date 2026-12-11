@@ -14,9 +14,17 @@ Implemented scoped model, November 2026. The database-only `admin_users` table i
 
 1. The person signs in on the website, opens `/join`, and sets up their authenticator. They copy their own account reference.
 2. The superadmin completes the organisation’s identity, reference, interview, training and confidentiality checks outside the invitation form. Store verification records in a restricted system; enter only a reference here.
-3. In `/admin/team` → Invitations, choose an existing state/city/service area and invite that verified account as an admin. A superadmin can add administrative child areas; doing so does not enable response or define a police jurisdiction.
+3. In `/admin/team` → Invitations, choose an existing state/city/service area and invite that verified account as an admin. Create any missing area in **Team & access → Administrative areas** before inviting its admin.
 4. The code appears in a popup immediately. Copy and share it privately with the named person. The product does not email or text the code. It expires in seven days, works once, and only the invited account can accept it at `/join` after MFA.
 5. Admin membership needs a new reviewed invitation after 90 days. Suspending an admin also invalidates employees sponsored by that admin and volunteer eligibility dependent on that approval chain.
+
+## Manage administrative areas
+
+Area admins can view their delegated areas. Verified superadmins can create and edit areas. Before moving an area, the dashboard shows which staff members would gain or lose scope for it and its descendants.
+
+Delete is available for unused custom areas with no children. For an area with existing records, retirement closes new staff invitations, pending invitation acceptance, public intake and case handovers. Retire or move active children before retiring their parent. Existing assignments, records and response settings remain in place. Area changes are recorded in the governance audit.
+
+For an existing installation, reapply `supabase/scoped-workforce.sql` before releasing the dashboard and intake form updates. The script preserves existing areas and their links. The updated web and mobile intake forms show areas that currently accept submissions.
 
 ## Add employees and assign support
 

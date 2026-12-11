@@ -5,6 +5,9 @@ export type OperatingScope = {
   name: string;
   kind: string;
   parent_id: string | null;
+  retired_at?: string | null;
+  revision?: number;
+  can_delete?: boolean;
 };
 export type WorkforceContext = {
   role: WorkforceRole;

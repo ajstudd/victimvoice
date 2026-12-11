@@ -11,6 +11,8 @@ create table if not exists public.vv_operating_scopes (
  created_by uuid references auth.users on delete set null,created_at timestamptz not null default now(),
  check(parent_id is null or parent_id<>id)
 );
+alter table public.vv_operating_scopes add column if not exists retired_at timestamptz;
+alter table public.vv_operating_scopes add column if not exists revision integer not null default 1;
 insert into public.vv_operating_scopes(id,name,kind,parent_id,accept_applications) values
  ('india','India','country',null,false),('madhya_pradesh','Madhya Pradesh','state','india',false),
  ('odisha','Odisha','state','india',false),('tripura','Tripura','state','india',true),
@@ -65,6 +67,11 @@ create table if not exists public.vv_governance_audit (
  reason text not null default '' check(length(reason)<=2000),details jsonb not null default '{}'::jsonb,
  created_at timestamptz not null default now()
 );
+alter table public.vv_governance_audit drop constraint if exists vv_governance_audit_scope_id_fkey;
+alter table public.vv_governance_audit add constraint vv_governance_audit_scope_id_fkey
+ foreign key(scope_id) references public.vv_operating_scopes on delete set null;
+update public.vv_governance_audit set details=details||jsonb_build_object('area_id',scope_id)
+ where action='scope_created' and scope_id is not null and not (details ? 'area_id');
 create index if not exists vv_governance_audit_scope on public.vv_governance_audit(scope_id,created_at desc);
 create table if not exists public.vv_oversight_leases (
  user_id uuid references auth.users on delete cascade,resource_id uuid not null,
@@ -79,15 +86,37 @@ alter table public.vv_case_assignments drop constraint if exists vv_case_assignm
 alter table public.vv_case_assignments add constraint vv_case_assignments_user_id_fkey foreign key(user_id) references auth.users(id) on delete cascade;
 
 create or replace function public.vv2_superadmin(p_user uuid default auth.uid()) returns boolean language sql stable security definer set search_path='' as $$select exists(select 1 from public.admin_users where user_id=p_user)$$;
+create or replace function public.vv2_scope_path(p_scope text,p_move text default null,p_parent text default null)
+returns text[] language sql stable set search_path='' as $$
+ with recursive tree as (
+  select id,case when id=p_move then p_parent else parent_id end as parent_id,array[id] as path
+  from public.vv_operating_scopes where id=p_scope
+  union all
+  select s.id,case when s.id=p_move then p_parent else s.parent_id end,t.path||s.id
+  from tree t join public.vv_operating_scopes s on s.id=t.parent_id
+  where not s.id=any(t.path) and cardinality(t.path)<16
+ )
+ select coalesce((select path from tree order by cardinality(path) desc limit 1),'{}'::text[]);
+$$;
 create or replace function public.vv2_scope_within(p_child text,p_parent text) returns boolean language sql stable security definer set search_path='' as $$
- with recursive tree as(
- select id,parent_id,array[id] as path from public.vv_operating_scopes where id=p_child
- union all select s.id,s.parent_id,t.path||s.id from tree t join public.vv_operating_scopes s on s.id=t.parent_id where not s.id=any(t.path) and cardinality(t.path)<16)
- select exists(select 1 from tree where id=p_parent);
+ select coalesce(p_parent=any(public.vv2_scope_path(p_child)),false);
+$$;
+create or replace function public.vv2_staff_valid_in_tree(
+ p_user uuid,p_role text,p_scope text,p_move text default null,p_parent text default null
+) returns boolean language sql stable set search_path='' as $$
+ select exists (
+  select 1 from public.vv_staff_memberships m
+  where m.user_id=p_user and m.role=p_role and m.enabled and m.expires_at>now()
+    and m.scope_id=any(public.vv2_scope_path(p_scope,p_move,p_parent))
+    and (m.role='admin' or public.vv2_superadmin(m.sponsor_id) or exists (
+     select 1 from public.vv_staff_memberships a
+     where a.user_id=m.sponsor_id and a.role='admin' and a.enabled and a.expires_at>now()
+       and a.scope_id=any(public.vv2_scope_path(m.scope_id,p_move,p_parent))
+    ))
+ );
 $$;
 create or replace function public.vv2_staff_valid(p_user uuid,p_role text,p_scope text) returns boolean language sql stable security definer set search_path='' as $$
- select exists(select 1 from public.vv_staff_memberships m where m.user_id=p_user and m.role=p_role and m.enabled and m.expires_at>now() and public.vv2_scope_within(p_scope,m.scope_id)
- and (m.role='admin' or public.vv2_superadmin(m.sponsor_id) or exists(select 1 from public.vv_staff_memberships a where a.user_id=m.sponsor_id and a.role='admin' and a.enabled and a.expires_at>now() and public.vv2_scope_within(m.scope_id,a.scope_id))));
+ select public.vv2_staff_valid_in_tree(p_user,p_role,p_scope);
 $$;
 create or replace function public.vv2_manage_scope(p_scope text) returns boolean language sql stable security definer set search_path='' as $$select public.vv_staff_mfa() and (public.vv2_superadmin() or public.vv2_staff_valid(auth.uid(),'admin',p_scope))$$;
 create or replace function public.vv2_employee_scope(p_scope text) returns boolean language sql stable security definer set search_path='' as $$select public.vv_staff_mfa() and public.vv2_staff_valid(auth.uid(),'employee',p_scope)$$;
@@ -113,29 +142,184 @@ begin
  if auth.uid() is null then raise exception 'Sign in required' using errcode='28000';end if;
  return jsonb_build_object('role',public.vv2_role(),'mfa',public.vv_staff_mfa(),'display_name',public.vv2_name(),'memberships',(select coalesce(jsonb_agg(jsonb_build_object('scope_id',m.scope_id,'scope_name',s.name,'role',m.role,'expires_at',m.expires_at,'available_until',m.available_until)),'[]') from public.vv_staff_memberships m join public.vv_operating_scopes s on s.id=m.scope_id where user_id=auth.uid() and public.vv2_staff_valid(m.user_id,m.role,m.scope_id)));
 end $$;
-create or replace function public.vv2_scopes(p_management boolean default false) returns jsonb language plpgsql stable security definer set search_path='' as $$
+-- Check and lock the destination for new work. Retirement keeps existing work and permissions intact.
+create or replace function public.vv2_require_active_scope(p_scope text,p_intake boolean default false)
+returns void language plpgsql set search_path='' as $$
 begin
- if auth.uid() is null then raise exception 'Sign in required';end if;
- return(select coalesce(jsonb_agg(jsonb_build_object('id',s.id,'name',s.name,'kind',s.kind,'parent_id',s.parent_id,'accept_applications',s.accept_applications,'response_region',r.region_id) order by s.name),'[]') from public.vv_operating_scopes s left join public.vv_response_scopes r on r.scope_id=s.id where (not p_management and s.accept_applications and r.region_id is not null) or (p_management and public.vv2_manage_scope(s.id)));
+ perform 1 from public.vv_operating_scopes s
+ where s.id=p_scope and s.retired_at is null and (not p_intake or s.accept_applications)
+ for share;
+ if not found then raise exception 'Choose an active service area'; end if;
 end $$;
-create or replace function public.vv2_create_scope(p_name text,p_kind text,p_parent text) returns text language plpgsql security definer set search_path='' as $$
+
+create or replace function public.vv2_scope_can_delete(p_scope text)
+returns boolean language sql stable set search_path='' as $$
+ select p_scope not in ('india','madhya_pradesh','odisha','tripura','bhopal','bhubaneswar')
+   and not exists(select 1 from public.vv_operating_scopes where parent_id=p_scope)
+   and not exists(select 1 from public.vv_response_scopes where scope_id=p_scope)
+   and not exists(select 1 from public.vv_staff_memberships where scope_id=p_scope)
+   and not exists(select 1 from public.vv_staff_invites where scope_id=p_scope)
+   and not exists(select 1 from public.vv_volunteer_applications where scope_id=p_scope)
+   and not exists(select 1 from public.support_requests where scope_id=p_scope)
+   and not exists(select 1 from public.vv_governance_audit where scope_id=p_scope
+                  and action not in ('scope_created','scope_updated','scope_retired'));
+$$;
+
+create or replace function public.vv2_scopes(p_management boolean default false)
+returns jsonb language plpgsql stable security definer set search_path='' as $$
+begin
+ if auth.uid() is null then raise exception 'Sign in required'; end if;
+ return (select coalesce(jsonb_agg(
+   jsonb_build_object('id',s.id,'name',s.name,'kind',s.kind,'parent_id',s.parent_id,
+                      'accept_applications',s.accept_applications,'response_region',r.region_id)
+   || case when p_management then jsonb_build_object('retired_at',s.retired_at,'revision',s.revision,
+     'can_delete',case when public.vv2_superadmin() then public.vv2_scope_can_delete(s.id) else false end)
+      else '{}'::jsonb end
+   order by s.name,s.id),'[]')
+ from public.vv_operating_scopes s left join public.vv_response_scopes r on r.scope_id=s.id
+ where (not p_management and s.retired_at is null and s.accept_applications and r.region_id is not null)
+    or (p_management and public.vv2_manage_scope(s.id)));
+end $$;
+
+create or replace function public.vv2_validate_scope_parent(p_scope text,p_parent text)
+returns void language plpgsql set search_path='' as $$
+declare parent_path text[]; subtree_depth integer;
+begin
+ perform public.vv2_require_active_scope(p_parent);
+ parent_path := public.vv2_scope_path(p_parent);
+ if p_scope=any(parent_path) then raise exception 'Choose a parent outside this area and its child areas'; end if;
+ with recursive children as (
+   select p_scope as id,1 as depth
+   union all
+   select s.id,c.depth+1 from children c join public.vv_operating_scopes s on s.parent_id=c.id
+ )
+ select max(depth) into subtree_depth from children;
+ if cardinality(parent_path)+subtree_depth>16 then raise exception 'The area hierarchy can have at most 16 levels'; end if;
+end $$;
+
+create or replace function public.vv2_create_scope(p_name text,p_kind text,p_parent text)
+returns text language plpgsql security definer set search_path='' as $$
 declare sid text:=gen_random_uuid()::text;
 begin
- if not public.vv_staff_mfa() or not public.vv2_superadmin() then raise exception 'Superadmin verification required';end if;
- if not exists(select 1 from public.vv_operating_scopes where id=p_parent) then raise exception 'Choose an existing parent area';end if;
- if exists(select 1 from public.vv_operating_scopes where parent_id=p_parent and lower(name)=lower(btrim(p_name))) then raise exception 'This area already exists under that parent';end if;
+ if not public.vv_staff_mfa() or not public.vv2_superadmin() then raise exception 'Superadmin verification required'; end if;
+ lock table public.vv_operating_scopes in share row exclusive mode;
+ perform public.vv2_validate_scope_parent(sid,p_parent);
+ if exists(select 1 from public.vv_operating_scopes where parent_id=p_parent and lower(name)=lower(btrim(p_name))) then
+   raise exception 'This area already exists under that parent';
+ end if;
+ if p_kind='country' then raise exception 'Choose a child area type'; end if;
  insert into public.vv_operating_scopes(id,name,kind,parent_id,created_by) values(sid,btrim(p_name),p_kind,p_parent,auth.uid());
- perform public.vv2_log('scope_created',sid,null,'Administrative scope created',jsonb_build_object('parent',p_parent,'kind',p_kind));return sid;
+ perform public.vv2_log('scope_created',sid,null,'Administrative area created',jsonb_build_object('area_id',sid,'name',btrim(p_name),'parent',p_parent,'kind',p_kind));
+ return sid;
+end $$;
+
+create or replace function public.vv2_scope_access_changes(p_scope text,p_parent text)
+returns jsonb language sql stable set search_path='' as $$
+ with staff as (
+   select distinct m.user_id,m.role,p.display_name
+   from public.vv_staff_memberships m join public.vv_staff_profiles p using(user_id)
+   where m.enabled and m.expires_at>now() and not public.vv2_superadmin(m.user_id)
+ ),
+ affected as (
+   select id,name from public.vv_operating_scopes where public.vv2_scope_within(id,p_scope)
+ ),
+ access_changes as materialized (
+   select s.user_id,s.display_name,s.role,a.id as area_id,a.name as area_name,
+          public.vv2_staff_valid(s.user_id,s.role,a.id) as had_access,
+          public.vv2_staff_valid_in_tree(s.user_id,s.role,a.id,p_scope,p_parent) as would_have_access
+   from staff s cross join affected a
+ )
+ select coalesce(jsonb_agg(
+   jsonb_build_object('user_id',user_id,'display_name',display_name,'role',role,'area_id',area_id,
+                      'area_name',area_name,'change',case when would_have_access then 'gain' else 'lose' end)
+   order by display_name,user_id,role,area_name,area_id),'[]')
+ from access_changes where had_access is distinct from would_have_access;
+$$;
+
+create or replace function public.vv2_area_for_change(p_scope text,p_revision integer)
+returns public.vv_operating_scopes language plpgsql set search_path='' as $$
+declare area public.vv_operating_scopes;
+begin
+ if not public.vv_staff_mfa() or not public.vv2_superadmin() then raise exception 'Superadmin verification required'; end if;
+ lock table public.vv_operating_scopes in share row exclusive mode;
+ select * into area from public.vv_operating_scopes where id=p_scope;
+ if not found or area.revision is distinct from p_revision then raise exception 'The area has changed. Refresh and try again'; end if;
+ return area;
+end $$;
+
+create or replace function public.vv2_preview_scope_move(p_scope text,p_parent text,p_revision integer)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare area public.vv_operating_scopes;
+begin
+ area := public.vv2_area_for_change(p_scope,p_revision);
+ if area.parent_id is null or area.retired_at is not null then raise exception 'Choose an active child area'; end if;
+ perform public.vv2_validate_scope_parent(p_scope,p_parent);
+ return public.vv2_scope_access_changes(p_scope,p_parent);
+end $$;
+
+create or replace function public.vv2_update_scope(p_scope text,p_name text,p_kind text,p_parent text,
+ p_revision integer,p_reviewed_changes jsonb default null)
+returns void language plpgsql security definer set search_path='' as $$
+declare area public.vv_operating_scopes; changes jsonb;
+begin
+ area := public.vv2_area_for_change(p_scope,p_revision);
+ if area.retired_at is not null then raise exception 'This area is retired'; end if;
+ if area.parent_id is null and (p_parent is not null or p_kind is distinct from area.kind) then
+   raise exception 'The root area can only be renamed';
+ end if;
+ if area.parent_id is not null and p_kind='country' then raise exception 'Choose a child area type'; end if;
+ if area.parent_id is distinct from p_parent then
+   perform public.vv2_validate_scope_parent(p_scope,p_parent);
+   lock table public.vv_staff_memberships in share mode;
+   changes := public.vv2_scope_access_changes(p_scope,p_parent);
+   if changes is distinct from p_reviewed_changes then
+     raise exception 'Review the current staff access changes before moving this area';
+   end if;
+ end if;
+ if exists(select 1 from public.vv_operating_scopes where id<>p_scope and parent_id is not distinct from p_parent
+           and lower(name)=lower(btrim(p_name))) then raise exception 'This area already exists under that parent'; end if;
+ update public.vv_operating_scopes set name=btrim(p_name),kind=p_kind,parent_id=p_parent,revision=revision+1 where id=p_scope;
+ perform public.vv2_log('scope_updated',p_scope,null,'Administrative area updated',
+   jsonb_build_object('area_id',p_scope,'previous_name',area.name,'previous_kind',area.kind,'previous_parent',area.parent_id,
+                      'name',btrim(p_name),'kind',p_kind,'parent',p_parent));
+end $$;
+
+create or replace function public.vv2_remove_scope(p_scope text,p_revision integer,p_retire boolean)
+returns void language plpgsql security definer set search_path='' as $$
+declare area public.vv_operating_scopes; details jsonb;
+begin
+ area := public.vv2_area_for_change(p_scope,p_revision);
+ if p_retire is null then raise exception 'Choose delete or retire'; end if;
+ perform 1 from public.vv_operating_scopes where id=p_scope for update;
+ details := jsonb_build_object('area_id',p_scope,'name',area.name,'kind',area.kind,'parent',area.parent_id);
+ if p_retire then
+   if area.parent_id is null then raise exception 'The root area cannot be retired'; end if;
+   if area.retired_at is not null then raise exception 'This area is already retired'; end if;
+   if exists(select 1 from public.vv_operating_scopes where parent_id=p_scope and retired_at is null) then
+     raise exception 'Retire or move active child areas first';
+   end if;
+   update public.vv_operating_scopes set retired_at=now(),revision=revision+1 where id=p_scope;
+   perform public.vv2_log('scope_retired',p_scope,null,'Administrative area retired',details);
+ else
+   if not public.vv2_scope_can_delete(p_scope) then
+     raise exception 'Only unused areas with no child areas can be deleted';
+   end if;
+   delete from public.vv_operating_scopes where id=p_scope;
+   perform public.vv2_log('scope_deleted',null,null,'Administrative area deleted',details);
+ end if;
 end $$;
 create or replace function public.vv2_invite_staff(p_account uuid,p_role text,p_scope text,p_name text,p_organisation text,p_reference text,p_checks boolean) returns text language plpgsql security definer set search_path='' as $$
 declare token text:=gen_random_uuid()::text;
 begin
  if not public.vv_staff_mfa() or p_account=auth.uid() or public.vv2_superadmin(p_account) then raise exception 'Independent, verified staff provisioning required';end if;
+ -- Serialize changes to staff scope against an area move or retirement.
+ lock table public.vv_operating_scopes in share mode;
  if p_role='admin' then
  if not public.vv2_superadmin() then raise exception 'Only the superadmin can appoint area admins';end if;
  elsif p_role='employee' then
  if public.vv2_superadmin() or not public.vv2_staff_valid(auth.uid(),'admin',p_scope) then raise exception 'An area admin must invite employees within their own area';end if;
  else raise exception 'Only admins and employees use staff invitations. Volunteers apply in the app';end if;
+ perform public.vv2_require_active_scope(p_scope);
  if not public.vv2_verified_account(p_account) then raise exception 'The invited person must sign in and verify their account first';end if;
  if not coalesce(p_checks,false) or length(btrim(coalesce(p_reference,'')))<5 then raise exception 'Complete identity, reference, interview, training and confidentiality checks and add the review reference';end if;
  if exists(select 1 from public.vv_staff_memberships where user_id=p_account and enabled and expires_at>now() and role<>p_role) or exists(select 1 from public.vv_volunteer_applications where user_id=p_account and status in('approved','submitted')) then raise exception 'Resolve this account’s existing role before granting a different role';end if;
@@ -148,8 +332,10 @@ create or replace function public.vv2_accept_staff(p_token text) returns void la
 declare i public.vv_staff_invites;
 begin
  if not public.vv_staff_mfa() or not public.vv2_verified_account(auth.uid()) then raise exception 'Verified sign-in and authenticator verification required';end if;
+ lock table public.vv_operating_scopes in share mode;
  select * into i from public.vv_staff_invites where account_id=auth.uid() and token_hash=encode(sha256(convert_to(p_token,'UTF8')),'hex') and consumed_at is null and revoked_at is null and expires_at>now() and review_until>now() for update;
  if not found then raise exception 'This invitation is invalid, expired, revoked or for a different account';end if;
+ perform public.vv2_require_active_scope(i.scope_id);
  if (i.role='admin' and not public.vv2_superadmin(i.created_by)) or (i.role='employee' and not public.vv2_staff_valid(i.created_by,'admin',i.scope_id)) then raise exception 'The inviting account no longer has authority for this area';end if;
  if public.vv2_superadmin() or exists(select 1 from public.vv_staff_memberships where user_id=auth.uid() and enabled and expires_at>now() and role<>i.role) or exists(select 1 from public.vv_volunteer_applications where user_id=auth.uid() and status in('approved','submitted')) then raise exception 'This invitation conflicts with the account’s existing role';end if;
  insert into public.vv_staff_profiles(user_id,display_name,organisation) values(auth.uid(),i.display_name,i.organisation) on conflict(user_id) do update set display_name=excluded.display_name,organisation=excluded.organisation;
@@ -171,8 +357,10 @@ end $$;
 create or replace function public.vv2_set_staff_access(p_user uuid,p_scope text,p_enabled boolean,p_reason text) returns void language plpgsql security definer set search_path='' as $$
 declare m public.vv_staff_memberships;
 begin
+ if not public.vv_staff_mfa() then raise exception 'Staff access change denied'; end if;
+ lock table public.vv_operating_scopes in share mode;
  select * into m from public.vv_staff_memberships where user_id=p_user and scope_id=p_scope for update;
- if not found or p_user=auth.uid() or not public.vv_staff_mfa() or (not public.vv2_superadmin() and (m.role<>'employee' or not public.vv2_manage_scope(m.scope_id))) then raise exception 'Staff access change denied';end if;
+ if not found or p_user=auth.uid() or (not public.vv2_superadmin() and (m.role<>'employee' or not public.vv2_manage_scope(m.scope_id))) then raise exception 'Staff access change denied';end if;
  if length(btrim(p_reason))<10 then raise exception 'Record the reason for this access decision';end if;
  -- Re-enabling still requires the existing review to be current. Renew via a new reviewed invitation.
  if p_enabled and m.expires_at<=now() then raise exception 'A new reviewed invitation is required after review expiry';end if;
@@ -195,7 +383,8 @@ begin
  if not public.vv2_verified_account(auth.uid()) then raise exception 'Sign in with a verified account first';end if;
  if not coalesce(p_consent,false) then raise exception 'Read the application notice and confirm your agreement to review and training';end if;
  if public.vv2_superadmin() or exists(select 1 from public.vv_staff_memberships where user_id=auth.uid() and enabled and expires_at>now()) then raise exception 'Staff and volunteer response roles must use separate approved accounts';end if;
- if not exists(select 1 from public.vv_operating_scopes s join public.vv_response_scopes r on r.scope_id=s.id where s.id=p_scope and s.accept_applications) then raise exception 'Choose an area accepting volunteer applications';end if;
+ perform public.vv2_require_active_scope(p_scope,true);
+ if not exists(select 1 from public.vv_response_scopes where scope_id=p_scope) then raise exception 'Choose an area accepting volunteer applications';end if;
  insert into public.vv_volunteer_applications(user_id,scope_id,display_name,organisation,languages,skills,availability)
  values(auth.uid(),p_scope,btrim(p_name),btrim(p_organisation),btrim(p_languages),btrim(p_skills),btrim(p_availability));
  perform public.vv2_log('volunteer_application_submitted',p_scope,auth.uid(),'Applicant requested review');
@@ -296,7 +485,8 @@ declare old_scope text;
 begin
  select scope_id into old_scope from public.support_requests where id=p_request for update;
  if not found or not public.vv_staff_mfa() or not public.vv2_superadmin() then raise exception 'Superadmin triage required for area assignment or handover';end if;
- if not exists(select 1 from public.vv_operating_scopes where id=p_scope) or length(btrim(coalesce(p_reason,'')))<15 then raise exception 'Choose a service area and record the handover reason';end if;
+ perform public.vv2_require_active_scope(p_scope);
+ if length(btrim(coalesce(p_reason,'')))<15 then raise exception 'Choose a service area and record the handover reason';end if;
  update public.support_requests set scope_id=p_scope where id=p_request;
  update public.vv_case_assignments set active=false where request_id=p_request;
  delete from public.vv_oversight_leases where kind='case' and resource_id=p_request;
@@ -671,7 +861,7 @@ end $$;
 -- A new case may choose an intake area, but cannot create arbitrary geographic authorizations.
 create or replace function public.vv2_check_case_scope() returns trigger language plpgsql security definer set search_path='' as $$
 begin
- if new.scope_id is not null and not exists(select 1 from public.vv_operating_scopes where id=new.scope_id and accept_applications) then raise exception 'Choose a supported service area';end if;
+ if new.scope_id is not null then perform public.vv2_require_active_scope(new.scope_id,true); end if;
  new.allow_volunteer_support=false;return new;
 end $$;
 drop trigger if exists vv2_case_intake_scope on public.support_requests;
@@ -701,7 +891,7 @@ do $$declare t text;f record;begin
  foreach t in array array['vv_operating_scopes','vv_response_scopes','vv_staff_profiles','vv_staff_memberships','vv_staff_invites','vv_volunteer_applications','vv_governance_audit','vv_oversight_leases','vv_incident_messages','vv_incident_evidence','vv_incident_evidence_grants','vv_incident_evidence_leases'] loop execute format('alter table public.%I enable row level security',t);execute format('revoke all on public.%I from public,anon,authenticated',t);end loop;
  for f in select oid::regprocedure as sig,proname from pg_proc where pronamespace='public'::regnamespace and proname like 'vv2_%' loop
  execute format('revoke all on function %s from public,anon,authenticated',f.sig);
- if f.proname in('vv2_field_review','vv2_incident_participants','vv2_context','vv2_scopes','vv2_create_scope','vv2_invite_staff','vv2_accept_staff','vv2_revoke_invite','vv2_set_staff_access','vv2_staff_availability','vv2_apply_volunteer','vv2_volunteer_profile','vv2_claim_volunteer_review','vv2_review_volunteer','vv2_approve_field_response','vv2_console','vv2_correct_application','vv2_purpose_access','vv2_set_case_scope','vv2_responder_checkin','vv2_incident_messages','vv2_send_incident_message','vv2_reserve_evidence','vv2_finish_evidence','vv2_cancel_evidence','vv2_add_evidence_link','vv2_list_evidence','vv2_open_evidence','vv2_incident_storage_allowed','vv2_prepare_incident_deletion','vv2_helper_report') then execute format('grant execute on function %s to authenticated',f.sig);end if;
+ if f.proname in('vv2_field_review','vv2_incident_participants','vv2_context','vv2_scopes','vv2_create_scope','vv2_preview_scope_move','vv2_update_scope','vv2_remove_scope','vv2_invite_staff','vv2_accept_staff','vv2_revoke_invite','vv2_set_staff_access','vv2_staff_availability','vv2_apply_volunteer','vv2_volunteer_profile','vv2_claim_volunteer_review','vv2_review_volunteer','vv2_approve_field_response','vv2_console','vv2_correct_application','vv2_purpose_access','vv2_set_case_scope','vv2_responder_checkin','vv2_incident_messages','vv2_send_incident_message','vv2_reserve_evidence','vv2_finish_evidence','vv2_cancel_evidence','vv2_add_evidence_link','vv2_list_evidence','vv2_open_evidence','vv2_incident_storage_allowed','vv2_prepare_incident_deletion','vv2_helper_report') then execute format('grant execute on function %s to authenticated',f.sig);end if;
  end loop;
  grant execute on function public.vv2_expired_media() to service_role;
  grant execute on function public.vv_worker_eligible(uuid,text),public.vv_worker_blocked(uuid,uuid),public.vv_sos_can_respond(uuid,uuid),public.vv_sos_cleanup() to service_role;

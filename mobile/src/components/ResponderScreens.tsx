@@ -3,13 +3,14 @@ import { View, Switch } from "react-native";
 import { router } from "expo-router";
 import { Page, T, Field, Button, Row, Notice, Badge, s } from "./ui";
 import { IncidentChat } from "./IncidentChat";
-import { PILOT_REGIONS, isUuid } from "../../../shared/sos";
+import { isUuid } from "../../../shared/sos";
 import { StaffMfa } from "./StaffMfa";
 import { PrivateGate } from "./PrivateGate";
 import { useApp } from "../state/AppState";
 import { accountClient } from "../lib/supabase";
 import { currentLocation } from "../lib/actions";
 import { registerResponderPush } from "../lib/push";
+import { useIntakeAreas } from "../hooks/useIntakeAreas";
 import { useConversationSync } from "../hooks/useConversationSync";
 import type { SosRecord } from "../lib/sos-client";
 export function Responder() {
@@ -38,7 +39,7 @@ function VolunteerEntry() {
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [name, setName] = useState(""),
-    [area, setArea] = useState("bhopal"),
+    [area, setArea] = useState(""),
     [org, setOrg] = useState(""),
     [languages, setLanguages] = useState(""),
     [skills, setSkills] = useState(""),
@@ -66,6 +67,8 @@ function VolunteerEntry() {
     setError((e as Error).message);
   }, []);
   const refresh = useConversationSync(load, receive, failed);
+  const intake = useIntakeAreas(application ? null : session);
+  const chosenArea = intake.areas?.find((item) => item.id === area)?.id;
   if (
     application?.status === "approved" &&
     application.field_status === "approved"
@@ -175,11 +178,18 @@ function VolunteerEntry() {
             maxLength={80}
           />
           <T kind="label">Where can you help?</T>
-          {PILOT_REGIONS.map((r) => (
+          {intake.error ? (
+            <Notice text="Service areas are temporarily unavailable." />
+          ) : !intake.areas ? (
+            <T>Loading service areas…</T>
+          ) : intake.areas.length === 0 && (
+            <T>Volunteer applications are currently closed.</T>
+          )}
+          {intake.areas?.map((r) => (
             <Button
               key={r.id}
-              title={(area === r.id ? "✓ " : "") + r.name}
-              tone={area === r.id ? "plum" : "outline"}
+              title={(chosenArea === r.id ? "✓ " : "") + r.name}
+              tone={chosenArea === r.id ? "plum" : "outline"}
               onPress={() => setArea(r.id)}
             />
           ))}
@@ -225,6 +235,7 @@ function VolunteerEntry() {
             title="Apply as a volunteer"
             busy={busy}
             disabled={
+              !chosenArea ||
               !consent ||
               name.trim().length < 2 ||
               languages.trim().length < 2 ||
@@ -237,7 +248,7 @@ function VolunteerEntry() {
                 const r = await accountClient(session).rpc(
                   "vv2_apply_volunteer",
                   {
-                    p_scope: area,
+                    p_scope: chosenArea,
                     p_name: name,
                     p_organisation: org,
                     p_languages: languages,
@@ -249,6 +260,7 @@ function VolunteerEntry() {
                 if (r.error) throw r.error;
                 refresh();
               } catch (e) {
+                if ((e as Error).message === "Choose an active service area") intake.refresh();
                 setError((e as Error).message);
               } finally {
                 setBusy(false);

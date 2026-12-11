@@ -7,7 +7,7 @@ import { supabase, cloudError, accountClient } from "../lib/supabase";
 import { PrivateGate } from "./PrivateGate";
 import { useConversationSync } from "../hooks/useConversationSync";
 import { insertSupportRequest } from "../lib/cloud-writes";
-import { PILOT_REGIONS } from "../../../shared/sos";
+import { useIntakeAreas } from "../hooks/useIntakeAreas";
 import { CaseTeam } from "./CaseTeam";
 import { CaseEvidence } from "./CaseEvidence";
 import {
@@ -302,6 +302,9 @@ function NewRequestForm() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [scopeId, setScopeId] = useState(vault.supportDraft?.scopeId || "");
+  const intake = useIntakeAreas(session);
+  const scopeUnavailable = !!scopeId && intake.areas !== null &&
+    !intake.areas.some((area) => area.id === scopeId);
   const [saved, setSaved] = useState("");
   const draftMatches =
     vault.supportDraft?.body === body &&
@@ -327,7 +330,7 @@ function NewRequestForm() {
     }
   }
   async function send() {
-    if (busy || !body.trim()) return;
+    if (busy || !body.trim() || (scopeId && (!intake.areas || scopeUnavailable))) return;
     setBusy(true);
     setError("");
     try {
@@ -350,6 +353,7 @@ function NewRequestForm() {
       if (current.data.session?.user.id === session!.user.id)
         router.replace({ pathname: "/request", params: { id: data.id } });
     } catch (e) {
+      if ((e as Error).message === "Choose an active service area") intake.refresh();
       setError(cloudError(e));
     } finally {
       setBusy(false);
@@ -443,7 +447,13 @@ function NewRequestForm() {
         <T kind="caption">
           Choose your area for local support. No location permission is needed.
         </T>
-        {[{ id: "", name: "Not sure / another area" }, ...PILOT_REGIONS].map(
+        {scopeUnavailable && (
+          <Notice text="Your draft’s area is unavailable. Choose another area or send without one." />
+        )}
+        {intake.error && (
+          <Notice text="Service areas are temporarily unavailable. You can send without an area." />
+        )}
+        {[{ id: "", name: "Not sure / another area" }, ...(intake.areas ?? [])].map(
           (r) => (
             <Button
               key={r.id}
@@ -466,7 +476,7 @@ function NewRequestForm() {
       <Button
         title="Send to support"
         icon="send"
-        disabled={!body.trim()}
+        disabled={!body.trim() || (!!scopeId && (!intake.areas || scopeUnavailable))}
         busy={busy}
         onPress={send}
       />

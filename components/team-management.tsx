@@ -9,6 +9,7 @@ import { Copy, Check, RefreshCw, Plus } from "lucide-react";
 import { getSupabase } from "@/lib/supabase";
 import { supportRpc } from "@/lib/support";
 import { StaffMfa } from "@/components/staff-mfa";
+import { AdministrativeAreas } from "./administrative-areas";
 import {
   Dialog,
   DialogContent,
@@ -151,9 +152,7 @@ function Console({
     [name, setName] = useState(""),
     [org, setOrg] = useState(""),
     [inviteRef, setInviteRef] = useState(""),
-    [attested, setAttested] = useState(false),
-    [scopeName, setScopeName] = useState(""),
-    [scopeKind, setScopeKind] = useState("city");
+    [attested, setAttested] = useState(false);
   const [assignments, setAssignments] = useState<
     { request_id: string; accepted_at: string | null; acknowledge_by: string }[]
   >([]);
@@ -169,6 +168,9 @@ function Console({
       ]);
       setData(d);
       setScopes(s);
+      setScope((selected) =>
+        s.some((area) => area.id === selected && !area.retired_at) ? selected : "",
+      );
       setAssignments(a);
     } else {
       setData(empty);
@@ -355,6 +357,7 @@ function Console({
             ["applications", "Volunteer applications"],
             ...(manager
               ? [
+                  ["areas", "Administrative areas"],
                   ["invites", "Invitations"],
                   ["audit", "Audit & reports"],
                 ]
@@ -452,6 +455,13 @@ function Console({
           </p>
         </section>
       )}
+      {tab === "areas" && manager && (
+        <AdministrativeAreas
+          areas={scopes}
+          canManage={role === "superadmin"}
+          onChange={load}
+        />
+      )}
       {tab === "invites" && manager && (
         <div className="tm-enroll-grid">
           <section className="tm-panel" style={{ padding: 24 }}>
@@ -495,7 +505,7 @@ function Console({
                   onChange={(e) => setScope(e.target.value)}
                 >
                   <option value="">Choose an area</option>
-                  {scopes.map((s) => (
+                  {scopes.filter((area) => !area.retired_at).map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name} · {s.kind}
                     </option>
@@ -576,67 +586,6 @@ function Console({
             )}
           </section>
         </div>
-      )}
-      {role === "superadmin" && tab === "invites" && (
-        <section className="tm-panel" style={{ padding: 24, marginTop: 20 }}>
-          <h2>Add an administrative area</h2>
-          <p>
-            This defines who can manage a team. It does not enable emergency
-            response or establish police coverage.
-          </p>
-          <form
-            className="tm-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void run(
-                () =>
-                  supportRpc("vv2_create_scope", {
-                    p_name: scopeName,
-                    p_kind: scopeKind,
-                    p_parent: scope,
-                  }),
-                "Area created. Intake and response remain off.",
-              );
-            }}
-          >
-            <Field label="Parent area">
-              <select
-                required
-                value={scope}
-                onChange={(e) => setScope(e.target.value)}
-              >
-                <option value="">Choose parent</option>
-                {scopes.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Area name">
-              <input
-                required
-                value={scopeName}
-                onChange={(e) => setScopeName(e.target.value)}
-              />
-            </Field>
-            <Field label="Area type">
-              <select
-                value={scopeKind}
-                onChange={(e) => setScopeKind(e.target.value)}
-              >
-                {["state", "city", "district", "service_area", "region"].map(
-                  (k) => (
-                    <option key={k}>{k}</option>
-                  ),
-                )}
-              </select>
-            </Field>
-            <button className="tm-button" disabled={busy}>
-              Create area
-            </button>
-          </form>
-        </section>
       )}
       {tab === "applications" && (
         <section className="tm-panel" style={{ padding: 24 }}>

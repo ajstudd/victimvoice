@@ -38,6 +38,47 @@ select public.vv2_accept_staff(:'emp_token');
 select public.vv2_staff_availability(true);
 select public.qa_assert(public.vv_staff_role()='case_worker','Employee routes to support');
 select public.qa_denied($q$select public.vv2_invite_staff('00000000-0000-0000-0000-000000000110','employee','bhopal','Unauthorized','Test org','review-xxx',true)$q$);
+-- Area management is restricted to a verified superadmin and records hierarchy changes.
+select public.qa_denied($q$select public.vv2_update_scope('bhopal','Unauthorized edit','city','madhya_pradesh',1)$q$);
+select public.qa_denied($q$select public.vv2_remove_scope('bhopal',1,true)$q$);
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000102',true);
+select set_config('request.jwt.claims','{"aal":"aal1"}',true);
+select public.qa_denied($q$select public.vv2_create_scope('Unverified area','district','odisha')$q$);
+select public.qa_denied($q$select public.vv2_preview_scope_move('bhopal','odisha',1)$q$);
+select set_config('request.jwt.claims','{"aal":"aal2"}',true);
+select public.vv2_create_scope('Fictional district','district','bhopal') as new_area \gset
+select public.qa_denied($q$select public.vv2_create_scope(' FICTIONAL DISTRICT ','district','bhopal')$q$);
+select public.qa_denied(format('select public.vv2_preview_scope_move(%L,%L,1)','bhopal',:'new_area'));
+select public.qa_denied($q$select public.vv2_remove_scope('bhopal',1,false)$q$);
+select public.qa_denied($q$select public.vv2_remove_scope('bhopal',1,true)$q$);
+select public.vv2_preview_scope_move('bhopal','odisha',1) as move_preview \gset
+select public.qa_assert(:'move_preview'::jsonb @> '[{"display_name":"MP admin","area_id":"bhopal","change":"lose"},
+ {"display_name":"Odisha admin","area_id":"bhopal","change":"gain"},{"display_name":"MP employee","area_id":"bhopal","change":"lose"}]'::jsonb,
+ 'Move preview includes both administrators and employees affected through sponsorship');
+select public.qa_assert(:'move_preview'::jsonb @> jsonb_build_array(jsonb_build_object('area_id',:'new_area','change','gain')),
+ 'Move preview includes descendants');
+select public.qa_denied($q$select public.vv2_update_scope('bhopal','Bhopal','city','odisha',1,'[]')$q$);
+select public.vv2_update_scope('bhopal','Bhopal','city','odisha',1,:'move_preview');
+select public.vv2_update_scope('bhopal','Bhopal','city','madhya_pradesh',2,
+ public.vv2_preview_scope_move('bhopal','madhya_pradesh',2));
+select public.vv2_update_scope(:'new_area','Fictional service area','service_area','bhopal',1);
+select public.qa_denied(format('select public.vv2_remove_scope(%L,1,false)',:'new_area'));
+select public.vv2_remove_scope(:'new_area',2,false);
+select public.qa_assert(not exists(select 1 from jsonb_array_elements(public.vv2_scopes(true)) s where s->>'id'=:'new_area'),
+ 'Deleted unused area is removed from the directory');
+select public.qa_assert((select count(*) from jsonb_array_elements(public.vv2_console()->'audit') a
+ where a->'details'->>'area_id'=:'new_area')=3,'Deleted area retains creation, edit and deletion audit events');
+select public.vv2_create_scope('Fictional linked district','district','odisha') as linked_area \gset
+select public.vv2_invite_staff('00000000-0000-0000-0000-000000000110','admin',:'linked_area','Fictional admin','Test org','review-111',true) as retired_token \gset
+select public.qa_denied(format('select public.vv2_remove_scope(%L,1,false)',:'linked_area'));
+select public.vv2_remove_scope(:'linked_area',1,true);
+select public.qa_assert((select s->>'retired_at' from jsonb_array_elements(public.vv2_scopes(true)) s where s->>'id'=:'linked_area') is not null,
+ 'A retired area is still visible in the directory');
+select public.qa_denied(format('select public.vv2_create_scope(%L,%L,%L)','Child of retired area','city',:'linked_area'));
+select public.qa_denied(format('select public.vv2_invite_staff(%L,%L,%L,%L,%L,%L,true)',
+ '00000000-0000-0000-0000-000000000110','admin',:'linked_area','Fictional admin','Test org','review-112'));
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000110',true);
+select public.qa_denied(format('select public.vv2_accept_staff(%L)',:'retired_token'));
 -- Public application is allowed at AAL1, with zero case/incident access.
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000107',true);
 select set_config('request.jwt.claims','{"aal":"aal1","user_metadata":{"role":"admin"}}',true);
@@ -193,5 +234,18 @@ reset role;
 select public.qa_assert(exists(select 1 from public.vv_governance_audit where action='volunteer_approved' and actor_id='00000000-0000-0000-0000-000000000105'),'Attributable employee review retained');
 select public.qa_assert(exists(select 1 from public.vv_governance_audit where action='field_response_approved' and actor_id='00000000-0000-0000-0000-000000000103'),'Independent admin approval retained');
 select public.qa_assert(not has_table_privilege('authenticated','public.admin_users','INSERT'),'No public superadmin provisioning');
+-- Closing an intake area preserves the existing application while closing new intake.
+set local role authenticated;
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000102',true);
+select public.vv2_remove_scope('tripura',1,true);
+select public.qa_assert(not exists(select 1 from jsonb_array_elements(public.vv2_scopes()) s where s->>'id'='tripura'),
+ 'Retired area is hidden from public intake');
+select public.qa_assert(exists(select 1 from jsonb_array_elements(public.vv2_console()->'applications') a where a->>'scope_id'='tripura'),
+ 'Existing application survives retirement');
+select public.qa_denied($q$select public.vv2_set_case_scope('10000000-0000-0000-0000-000000000101','tripura','Retired area cannot receive the case')$q$);
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000108',true);
+select public.qa_denied($q$select public.vv2_apply_volunteer('tripura','New applicant','','Bengali','Listening','Weekends',true)$q$);
+select public.qa_denied($q$insert into public.support_requests(user_id,user_address,accused_name,accused_address,harassment_type,severity_level,description,scope_id)
+ values('00000000-0000-0000-0000-000000000108','private','private','private','other','high','Fictional request for retired area','tripura')$q$);
 select 'Scoped hierarchy, case privacy, independent review, incident chat and blocking checks passed' as result;
 rollback;

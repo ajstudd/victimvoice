@@ -32,7 +32,7 @@ export function PurposeAccess({
           const s = await supportRpc<OperatingScope[]>("vv2_scopes", {
             p_management: true,
           });
-          if (live) setScopes(s);
+          if (live) setScopes(s.filter((area) => !area.retired_at));
         }
       })
       .catch((e) => {
@@ -99,7 +99,11 @@ export function PurposeAccess({
             }}
           />
         </label>
-        <button className="tm-button" disabled={busy}>
+        <button
+          type="submit"
+          className={kind === "case" ? "support-primary-button" : "tm-button"}
+          disabled={busy}
+        >
           {busy ? "Opening…" : "Open private workspace"}
         </button>
       </form>
@@ -130,7 +134,8 @@ export function PurposeAccess({
             </select>
           </label>
           <button
-            className="tm-button"
+            type="button"
+            className="support-secondary-button"
             disabled={!area || busy || reason.trim().length < 15}
             onClick={async () => {
               setBusy(true);
