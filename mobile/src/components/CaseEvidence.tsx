@@ -27,7 +27,7 @@ import { useConversationSync } from "../hooks/useConversationSync";
 import { supabase, accountClient, cloudError } from "../lib/supabase";
 import {
   evidenceRpc,
-  evidenceBucket,
+  evidenceDownloadUrl,
   type EvidenceContext,
   addEvidenceLink,
   listEvidence,
@@ -55,12 +55,14 @@ export function CaseEvidence({
   participantIds,
   mode = "library",
   onShared,
+  onManageAccess,
 }: {
   requestId: string;
   context?: EvidenceContext;
   participantIds?: string[];
   mode?: "library" | "chat" | "compose";
   onShared?: () => void;
+  onManageAccess?: () => void;
 }) {
   const { session: authSession } = useApp();
   const client = useMemo(
@@ -214,7 +216,7 @@ export function CaseEvidence({
       const token = authSession?.access_token;
       if (!token) throw new Error("Please sign in again.");
       const response = await expoFetch(
-        `${process.env.EXPO_PUBLIC_SUPABASE_URL}/storage/v1/object/authenticated/${evidenceBucket(context)}/${opened.storage_path}`,
+        evidenceDownloadUrl(process.env.EXPO_PUBLIC_SUPABASE_URL!, context, opened.storage_path),
         {
           headers: {
             Authorization: `Bearer ${token}`,
@@ -305,6 +307,9 @@ export function CaseEvidence({
               <Icon name="refresh-cw" size={18} />
             </Pressable>
           </View>
+          {onManageAccess && (
+            <Button title="Manage staff media access" tone="outline" onPress={onManageAccess} />
+          )}
           {items.length ? (
             <View>
               {items.map((item) => (
@@ -464,7 +469,7 @@ export function CaseEvidence({
               title={
                 context === "incident"
                   ? "Share with current incident team"
-                  : "Share with support team"
+                  : "Add to support chat"
               }
               disabled={!ready}
               busy={busy}
@@ -476,7 +481,7 @@ export function CaseEvidence({
           <T kind="caption">
             {context === "incident"
               ? "Up to 5 MiB each. Shared with the current named participants only. Incident files are temporary; use a separate support conversation for ongoing help."
-              : "Up to 10 MB each. Choose who can open your evidence in Your support team. Each view is recorded. Submitted files cannot be changed."}
+              : "Up to 10 MB each. Choose who can open your files in Who can see. Each view is recorded. Submitted files cannot be changed."}
           </T>
         </View>
       )}

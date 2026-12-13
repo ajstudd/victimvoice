@@ -19,9 +19,8 @@ import {
 import { availableSosDelivery, createSos, hasActiveSos } from "../lib/create-sos";
 import { useSosAvailability } from "../hooks/useSosAvailability";
 import { defaultSosPreferences } from "../lib/sos-client";
-import { freshSosLocation, validateSosContacts } from "../../../shared/sos";
-import { composeHelp, currentLocation, openCall } from "../lib/actions";
-import { isFreshLocation } from "../lib/safety";
+import { validateSosContacts } from "../../../shared/sos";
+import { composeHelp, openCall, requestLocationAccess, trySosLocation } from "../lib/actions";
 export function Help() {
   const { vault, save, ready, session, notice } = useApp();
   const { sim, cloud, checking } = useSosAvailability();
@@ -41,20 +40,22 @@ export function Help() {
     selected === null
       ? contacts.slice(0, 5).map((c) => c.id)
       : selected.filter((id) => contacts.some((contact) => contact.id === id));
-  const [location, setLocation] =
-    useState<Awaited<ReturnType<typeof currentLocation>>>();
+  const [locationOverride, setLocationOverride] = useState<boolean | null>(null);
+  const includeLocation = locationOverride ?? (preferences.includeLocation === true);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [playing, setPlaying] = useState(false);
   const player = useAudioPlayer(require("../../assets/attention.wav"));
+  const focused = useRef(false);
   useFocusEffect(
-    useCallback(
-      () => () => {
+    useCallback(() => {
+      focused.current = true;
+      return () => {
+        focused.current = false;
         player.pause();
         setPlaying(false);
-      },
-      [player],
-    ),
+      };
+    }, [player]),
   );
   useEffect(() => {
     // Expo exposes loop as a mutable native audio property.
@@ -117,15 +118,17 @@ export function Help() {
       const chosen = validateSosContacts(
         contacts.filter((c) => recipients.includes(c.id)),
       );
+      const location = await alertLocation();
+      if (!focused.current || (AppState.currentState && AppState.currentState !== "active")) return;
       await save((v) =>
         hasActiveSos(v.sos, Date.now())
           ? v
           : {
               ...v,
               sos: createSos(
-                preferences,
+                { ...preferences, includeLocation },
                 chosen,
-                freshSosLocation(location),
+                location,
                 uuid,
                 Date.now(),
               ),
@@ -136,24 +139,25 @@ export function Help() {
       starting.current = false;
     }
   }
+  async function alertLocation() {
+    return includeLocation ? trySosLocation(3000) : null;
+  }
   async function compose() {
     if (!contacts.length)
       throw new Error("Add a trusted contact first, or use emergency calling.");
     const chosen = contacts.filter((c) => recipients.includes(c.id));
     if (!chosen.length)
       throw new Error("Choose at least one person to message.");
-    const fresh =
-      location && isFreshLocation(location.timestamp, Date.now())
-        ? location
-        : undefined;
+    const fresh = await alertLocation();
+    if (!focused.current || (AppState.currentState && AppState.currentState !== "active")) return;
     await composeHelp(
       chosen.map((c) => c.phone),
-      fresh,
+      fresh ?? undefined,
     );
     setMessage(
       "SMS app opened with your selected contact numbers. Review and send the message there." +
-        (location && !fresh
-          ? " Your location expired and was left out; capture a new snapshot to include it."
+        (includeLocation && !fresh
+          ? " A fresh location was unavailable and was left out."
           : " Delivery has not been confirmed."),
     );
   }
@@ -291,34 +295,28 @@ export function Help() {
               Include my location
             </T>
             <T kind="caption" color="#D6CBDF">
-              Only in the message you choose to send
+              A fresh location is added when available.
             </T>
           </View>
           <Switch
             accessibilityLabel="Include my location in the message"
-            value={!!location}
+            value={includeLocation}
             onValueChange={(value) =>
               value
                 ? run(async () => {
-                    setLocation(await currentLocation());
-                    setMessage(
-                      "Location captured. It will be included only when you send a message.",
-                    );
+                    if (!(await requestLocationAccess())) {
+                      setLocationOverride(false);
+                      setMessage("Location permission is off. You can still send a message.");
+                      return;
+                    }
+                    setLocationOverride(true);
                   })
-                : setLocation(undefined)
+                : setLocationOverride(false)
             }
             trackColor={{ true: colors.jade }}
             disabled={busy}
           />
         </View>
-        {location && (
-          <T kind="caption" color="#D6CBDF">
-            Captured {new Date(location.timestamp).toLocaleTimeString()} ·
-            {location.accuracy == null
-              ? "accuracy unavailable"
-              : `accuracy approximately ${Math.round(location.accuracy)} m`}
-          </T>
-        )}
       </View>
       <View style={{ gap: 12 }}>
         <T kind="heading" color={colors.paper}>

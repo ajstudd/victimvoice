@@ -19,6 +19,7 @@ import { accountClient } from "../lib/supabase";
 import { useConversationSync } from "../hooks/useConversationSync";
 import { AreaPicker } from "./AreaPicker";
 import { confirmAction } from "../lib/confirm";
+import { requestLocationAccess } from "../lib/actions";
 export function SosSetup() {
   return (
     <PrivateGate>
@@ -28,7 +29,7 @@ export function SosSetup() {
 }
 function SosSetupContent() {
   const { vault, save, session } = useApp();
-  const saved = vault.sosPreferences || defaultSosPreferences;
+  const saved = { ...defaultSosPreferences, ...vault.sosPreferences };
   const [preferences, setPreferences] = useState(saved);
   const [saveError, setSaveError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -36,6 +37,8 @@ function SosSetupContent() {
   const [smsFeedback, setSmsFeedback] = useState<SmsAccess | null>(null);
   const [smsError, setSmsError] = useState("");
   const [requestingSms, setRequestingSms] = useState(false);
+  const [checkingLocation, setCheckingLocation] = useState(false);
+  const [locationNotice, setLocationNotice] = useState("");
   const smsInFlight = useRef(false);
   const permission = sim?.permission ? smsAccess(sim) : smsFeedback ?? smsAccess(sim);
   const dirty = Object.keys(saved).some((key) => {
@@ -62,6 +65,26 @@ function SosSetupContent() {
       setBusy(false);
     }
   }
+  async function changeLocationPreference(includeLocation: boolean) {
+    if (busy || checkingLocation) return;
+    setLocationNotice("");
+    if (!includeLocation) {
+      setPreferences((value) => ({ ...value, includeLocation: false }));
+      return;
+    }
+    setCheckingLocation(true);
+    try {
+      if (await requestLocationAccess()) {
+        setPreferences((value) => ({ ...value, includeLocation: true }));
+      } else {
+        setLocationNotice("Allow location in your phone settings to include it in SOS alerts.");
+      }
+    } catch {
+      setLocationNotice("Location permission could not be checked. You can still send SOS alerts.");
+    } finally {
+      setCheckingLocation(false);
+    }
+  }
 
   return (
     <Page
@@ -78,7 +101,7 @@ function SosSetupContent() {
           )}
           <Button
             title="Save safety preferences"
-            disabled={!preferences.alias.trim() || !dirty}
+            disabled={!preferences.alias.trim() || !dirty || checkingLocation}
             busy={busy}
             onPress={savePreferences}
           />
@@ -123,7 +146,7 @@ function SosSetupContent() {
         icon="smartphone"
       />
       <T kind="caption">
-        Direct texts need Android SMS permission and a default SMS SIM. Location is optional and is requested from Get help when you choose to include it.
+        Direct texts need Android SMS permission and a default SMS SIM.
       </T>
       {Platform.OS === "android" && (
         <View style={{ gap: 12 }}>
@@ -211,6 +234,21 @@ function SosSetupContent() {
         busy={checking}
         onPress={refresh}
       />
+      <Row
+        title="Include location in SOS alerts"
+        subtitle="Use a fresh location when available for Get help and shake or drop alerts."
+        icon="map-pin"
+        end={
+          <Switch
+            accessibilityLabel="Include location in SOS alerts"
+            value={preferences.includeLocation === true}
+            disabled={busy || checkingLocation}
+            onValueChange={(value) => void changeLocationPreference(value)}
+            trackColor={{ true: colors.jade }}
+          />
+        }
+      />
+      {locationNotice ? <Notice text={locationNotice} /> : null}
       <AreaPicker
         label="Area for responder routing"
         hint="Optional. Emergency routing uses reviewed coverage and a recent location."
@@ -334,6 +372,11 @@ export function ActiveSos() {
             Reference {event.id.slice(0, 8)} ·{" "}
             {new Date(event.createdAt).toLocaleString()}
           </T>
+          {(event.location || event.preferences.includeLocation) && (
+            <T kind="caption">
+              {event.location ? "Location added to the alert." : "A fresh location was unavailable. The alert went ahead without it."}
+            </T>
+          )}
           {event.contacts.map((c) => {
             const remote = cloud?.recipients?.find((r) => r.id === c.id);
             const update = closure?.contacts.find((entry) => entry.id === c.id);

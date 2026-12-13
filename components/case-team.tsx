@@ -8,7 +8,8 @@ type Member = {
   role?: string;
   accepted_at?: string;
 };
-export function CaseTeam({ requestId }: { requestId: string }) {
+export function CaseTeam({ requestId, filesRevision }: { requestId: string; filesRevision: number }) {
+  const [mediaAllowed, setMediaAllowed] = useState<boolean | null>(null);
   const [team, setTeam] = useState<Member[]>([]),
     [files, setFiles] = useState<{ id: string; label: string }[]>([]),
     [grants, setGrants] = useState<
@@ -21,7 +22,7 @@ export function CaseTeam({ requestId }: { requestId: string }) {
   const load = useCallback(async () => {
     try {
       const [a, b, c] = await Promise.all([
-        supportRpc<{ team: Member[] }>("vv_open_case", {
+        supportRpc<{ team: Member[]; staff_media_allowed: boolean }>("vv_open_case", {
           p_request_id: requestId,
         }),
         supportRpc<{ id: string; label: string }[]>("vv_list_evidence", {
@@ -33,9 +34,11 @@ export function CaseTeam({ requestId }: { requestId: string }) {
         ),
       ]);
       setTeam(a.team);
+      setMediaAllowed(a.staff_media_allowed ?? null);
       setFiles(b);
       setGrants(c);
     } catch (e) {
+      setMediaAllowed(null);
       setTeam([]);
       setFiles([]);
       setGrants([]);
@@ -44,7 +47,7 @@ export function CaseTeam({ requestId }: { requestId: string }) {
   }, [requestId]);
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, filesRevision]);
   async function run(name: string, args: Record<string, unknown>) {
     if (busy) return;
     setBusy(true);
@@ -62,6 +65,21 @@ export function CaseTeam({ requestId }: { requestId: string }) {
   }
   return (
     <section>
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={mediaAllowed === true}
+          disabled={busy || mediaAllowed === null}
+          onChange={(event) =>
+            void run("vv_set_case_staff_media", {
+              p_request_id: requestId,
+              p_allowed: event.target.checked,
+            })
+          }
+        />
+        Allow staff media access in this chat
+      </label>
+      <p>Turning this off removes every staff file grant. Turn it back on to grant access to individual files again.</p>
       <h3>People assigned to help</h3>
       <p>
         You can remove a worker or report a concern privately to supervisors.
@@ -120,7 +138,7 @@ export function CaseTeam({ requestId }: { requestId: string }) {
                 </button>
               </form>
             )}
-            {p.accepted_at &&
+            {mediaAllowed === true && p.accepted_at &&
               files.map((f) => (
                 <label key={f.id} style={{ display: "block", padding: 8 }}>
                   <input

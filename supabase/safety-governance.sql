@@ -220,6 +220,9 @@ declare e public.vv_case_evidence;
 begin
  select * into e from public.vv_case_evidence where id=p_evidence_id and ready;
  if not found or not public.vv_can_view_evidence(e.id) then raise exception 'Evidence access denied' using errcode='42501'; end if;
+ -- Serialize issuing a lease with owner access changes on the case.
+ perform 1 from public.support_requests where id=e.request_id for share;
+ if not public.vv_can_view_evidence(e.id) then raise exception 'Evidence access denied' using errcode='42501'; end if;
  insert into public.vv_evidence_leases(evidence_id,user_id,expires_at) values(e.id,auth.uid(),now()+interval '30 seconds')
  on conflict(evidence_id,user_id) do update set expires_at=excluded.expires_at;
  perform public.vv_log_case(e.request_id,'evidence_opened',e.id);

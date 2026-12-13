@@ -961,7 +961,7 @@ function RequestContent({ id }: { id?: string }) {
             />
           )}
           {section === "files" && (
-            <CaseEvidence key={record.id} requestId={record.id} />
+          <CaseEvidence key={record.id} requestId={record.id} onManageAccess={() => setSection("privacy")} />
           )}
         </>
       ) : null}

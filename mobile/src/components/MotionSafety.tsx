@@ -22,6 +22,8 @@ import {
 import { availableSosDelivery, createSos, hasActiveSos } from "../lib/create-sos";
 import { sosCapabilities } from "../lib/sos-client";
 import { Button, T, Row, Notice, colors } from "./ui";
+import { trySosLocation } from "../lib/actions";
+import type { SosLocation } from "../../../shared/sos";
 export function MotionSafety() {
   const { session } = useApp();
   return <Monitor key={session?.user.id || "guest"} />;
@@ -41,6 +43,7 @@ function Monitor() {
   const pending = useRef<number | null>(null),
     cooldown = useRef(0),
     sending = useRef(false);
+  const pendingLocation = useRef<{ point: SosLocation | null } | null>(null);
   const enabled = vault.motionAlertsEnabled !== false;
   const backupSelected = Boolean(session && vault.sosPreferences?.relay);
   const deliverable = !!availableSosDelivery(
@@ -110,6 +113,7 @@ function Monitor() {
   }, [enabled, ready, setup, deliverable, active, deadline, now, sensorState]);
   function cancel() {
     pending.current = null;
+    pendingLocation.current = null;
     setDeadline(null);
     cooldown.current = Date.now() + 60000;
     Vibration.cancel();
@@ -124,6 +128,7 @@ function Monitor() {
       subscription?.remove();
       subscription = undefined;
       pending.current = null;
+      pendingLocation.current = null;
       setDeadline(null);
     };
     const start = async () => {
@@ -178,6 +183,13 @@ function Monitor() {
               "trigger",
               time,
             ).deadline;
+            if (latest.current.vault.sosPreferences?.includeLocation === true) {
+              const capture = { point: null as SosLocation | null };
+              pendingLocation.current = capture;
+              void trySosLocation(10000).then((point) => {
+                if (pendingLocation.current === capture) capture.point = point;
+              });
+            }
             setNow(time);
             setDeadline(pending.current);
             setError("");
@@ -215,7 +227,9 @@ function Monitor() {
     )
       return;
     sending.current = true;
+    const location = pendingLocation.current?.point ?? null;
     pending.current = null;
+    pendingLocation.current = null;
     setDeadline(null);
     cooldown.current = Date.now() + 60000;
     Vibration.cancel();
@@ -231,7 +245,13 @@ function Monitor() {
           throw Error("Finish Safety message setup to send automatic alerts.");
         return {
           ...v,
-          sos: createSos(v.sosPreferences, contacts, null, uuid, Date.now()),
+          sos: createSos(
+            v.sosPreferences,
+            contacts,
+            v.sosPreferences.includeLocation === true ? location : null,
+            uuid,
+            Date.now(),
+          ),
         };
       });
       router.push("/sos");

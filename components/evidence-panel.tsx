@@ -34,6 +34,7 @@ export function EvidencePanel({
   participantIds,
   owner = false,
   reviewer = false,
+  onEvidenceAdded,
   watermark = "Private case",
 }: {
   requestId: string;
@@ -41,6 +42,7 @@ export function EvidencePanel({
   participantIds?: string[];
   owner?: boolean;
   reviewer?: boolean;
+  onEvidenceAdded?: () => void;
   watermark?: string;
 }) {
   const [items, setItems] = useState<EvidenceItem[]>([]);
@@ -78,7 +80,7 @@ export function EvidencePanel({
       if (document.hidden) clearPreview();
     };
     const timer =
-      context === "incident"
+      context === "incident" || reviewer
         ? setInterval(() => {
             if (!document.hidden) void refresh();
           }, 10000)
@@ -91,7 +93,7 @@ export function EvidencePanel({
       document.removeEventListener("visibilitychange", protect);
       window.removeEventListener("blur", clearPreview);
     };
-  }, [refresh, clearPreview, context]);
+  }, [refresh, clearPreview, context, reviewer]);
   useEffect(() => {
     if (!preview) return;
     let active = true;
@@ -158,6 +160,7 @@ export function EvidencePanel({
       setLinkMode(false);
       if (input.current) input.current.value = "";
       await refresh();
+      onEvidenceAdded?.();
     } catch (e) {
       setError(supportError(e));
     } finally {
@@ -170,7 +173,10 @@ export function EvidencePanel({
     setBusy(true);
     setError("");
     try {
-      const opened = await openEvidence(getSupabase(), item.id, context);
+      const opened = await openEvidence(getSupabase(), item.id, context, {
+        baseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL!,
+        publishableKey: process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+      });
       if (generation.current !== attempt) return;
       if (opened.kind === "link") setPreview({ item, link: opened.url });
       else {
@@ -229,11 +235,13 @@ export function EvidencePanel({
       {!items.length && !error && (
         <div className="support-empty-inline">
           <Paperclip size={24} />
-          <p>{owner ? "Nothing shared yet." : "No evidence shared yet."}</p>
+          <p>{owner ? "No files added yet." : "No evidence shared with you yet."}</p>
           <span>
             {owner
               ? "Screenshots, photos, voice notes or links can help the team understand."
-              : "Only material the owner chooses to share appears here."}
+              : context === "case"
+                ? "The case owner chooses which files each staff member can open."
+                : "Only files shared with you appear here."}
           </span>
         </div>
       )}
@@ -381,9 +389,12 @@ export function EvidencePanel({
           <p className="support-helper">
             {context === "incident"
               ? "Up to 5 MiB each. Only the current named participants receive access. Incident files are temporary; share evidence in a separate support conversation if you want ongoing help."
-              : "Up to 10 MB each. Choose who can open your evidence under Your support team. Each view is recorded, and submitted files cannot be changed."}
+              : "Up to 10 MB each. Each view is recorded, and submitted files cannot be changed."}
           </p>
         </div>
+      )}
+      {owner && context === "case" && (
+        <a className="support-link" href="#support-media-access">Manage staff media access</a>
       )}
       {preview && (
         <div

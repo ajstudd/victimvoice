@@ -7,6 +7,10 @@ export const evidenceRpc = (
 ) => `${context === "incident" ? "vv2" : "vv"}_${action}_evidence`;
 export const evidenceBucket = (context: EvidenceContext = "case") =>
   context === "incident" ? "incident-evidence" : "case-evidence";
+export function evidenceDownloadUrl(baseUrl: string, context: EvidenceContext, path: string) {
+  const key = path.split("/").map(encodeURIComponent).join("/");
+  return `${baseUrl.replace(/\/$/, "")}/storage/v1/object/authenticated/${evidenceBucket(context)}/${key}`;
+}
 // Shared Supabase contract. The app supplies native ArrayBuffers; the web supplies
 // File bytes. Neither client needs a service-role key or public/signed evidence URL.
 export async function listEvidence(
@@ -97,7 +101,8 @@ export async function uploadEvidence(
 export async function openEvidence(
   client: SupabaseClient,
   id: string,
-  context: EvidenceContext = "case",
+  context: EvidenceContext,
+  storage: { baseUrl: string; publishableKey: string },
 ) {
   const { data, error } = await client.rpc(evidenceRpc("open", context), {
     p_evidence_id: id,
@@ -105,24 +110,26 @@ export async function openEvidence(
   if (error) throw error;
   if (data.kind === "link")
     return { ...data, url: publicEvidenceLink(data.url) };
-  const response = await client.storage
-    .from(evidenceBucket(context))
-    .download(data.storage_path, {}, { cache: "no-store" });
-  if (response.error) {
-    const { status, statusCode, message } = response.error;
-    if (
-      status === 404 ||
-      ["404", "not_found", "NoSuchKey", "NoSuchBucket"].includes(statusCode ?? "") ||
-      /object not found/i.test(message)
-    ) {
+  const { data: auth, error: sessionError } = await client.auth.getSession();
+  if (sessionError) throw sessionError;
+  if (!auth.session) throw new Error("Please sign in again.");
+  const response = await fetch(evidenceDownloadUrl(storage.baseUrl, context, data.storage_path), {
+    headers: {
+      Authorization: `Bearer ${auth.session.access_token}`,
+      apikey: storage.publishableKey,
+    },
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    if ([400, 403, 404].includes(response.status)) {
       throw new Error(
-        "This file could not be retrieved. Open it again to refresh access. If it still won't open, ask your support coordinator to check the file and sharing permissions.",
-        { cause: response.error },
+        "This file could not be retrieved. Open it again to refresh access. If it still won't open, check the file and sharing permissions.",
       );
     }
-    throw response.error;
+    if (response.status === 401) throw new Error("Please sign in again.");
+    throw new Error("The file service could not respond. Try opening the file again.");
   }
-  return { ...data, blob: response.data as Blob };
+  return { ...data, blob: await response.blob() };
 }
 
 export async function deleteAccountWithEvidence(client: SupabaseClient) {

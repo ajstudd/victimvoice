@@ -112,6 +112,9 @@ insert into public.support_requests(id,user_id,user_address,accused_name,accused
 ('10000000-0000-0000-0000-000000000101','00000000-0000-0000-0000-000000000101','private','private','private','other','high','Fictional private description','bhopal'),
 ('10000000-0000-0000-0000-000000000102','00000000-0000-0000-0000-000000000101','private','private','private','other','high','Other area secret','bhubaneswar');
 insert into public.vv_case_evidence(id,request_id,uploader_id,kind,label,url,ready) values('20000000-0000-0000-0000-000000000101','10000000-0000-0000-0000-000000000101','00000000-0000-0000-0000-000000000101','link','Private link','https://example.test/private',true);
+insert into public.vv_case_evidence(id,request_id,uploader_id,kind,label,storage_path,mime_type,byte_size,sha256,ready)
+values('20000000-0000-0000-0000-000000000102','10000000-0000-0000-0000-000000000101','00000000-0000-0000-0000-000000000101','file','Fictional PNG','case-switch/example.png','image/png',32,repeat('a',64),true);
+insert into storage.objects(bucket_id,name,metadata) values('case-evidence','case-switch/example.png','{"size":32,"mimetype":"image/png"}');
 set local role authenticated;
 select public.qa_assert(jsonb_array_length(public.vv_list_cases())=1,'MP admin only sees MP case metadata');
 select public.qa_assert(public.vv_list_cases()->0->>'description' not like '%Fictional%','No private description before purpose');
@@ -132,8 +135,30 @@ select public.qa_assert(not exists(select 1 from public.support_requests),'Emplo
 select public.qa_denied($q$select public.vv_open_evidence('20000000-0000-0000-0000-000000000101')$q$);
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000101',true);
 select public.vv_set_evidence_grant('20000000-0000-0000-0000-000000000101','00000000-0000-0000-0000-000000000105',true);
+select public.vv_set_evidence_grant('20000000-0000-0000-0000-000000000102','00000000-0000-0000-0000-000000000105',true);
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000105',true);
 select public.qa_assert(public.vv_open_evidence('20000000-0000-0000-0000-000000000101')->>'url'='https://example.test/private','Owner-selected file accessible');
+select public.vv_open_evidence('20000000-0000-0000-0000-000000000102');
+select set_config('storage.operation','object.get_authenticated',true);
+select public.qa_assert(exists(select 1 from storage.objects where bucket_id='case-evidence' and name='case-switch/example.png'),'Employee can download granted file through authenticated Storage');
+select public.qa_denied($q$select public.vv_set_case_staff_media('10000000-0000-0000-0000-000000000101',false)$q$);
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000101',true);
+select public.vv_set_case_staff_media('10000000-0000-0000-0000-000000000101',false);
+select public.qa_assert(public.vv_open_case('10000000-0000-0000-0000-000000000101')->'staff_media_allowed'='false'::jsonb,'Owner sees the saved chat media setting');
+select public.qa_assert(public.vv_open_evidence('20000000-0000-0000-0000-000000000101')->>'url'='https://example.test/private','Owner keeps media access when chat-wide staff access is off');
+select public.qa_denied($q$select public.vv_set_evidence_grant('20000000-0000-0000-0000-000000000101','00000000-0000-0000-0000-000000000105',true)$q$);
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000105',true);
+select public.qa_assert(public.vv_can_work_case('10000000-0000-0000-0000-000000000101'),'Chat-wide media switch preserves conversation access');
+select public.qa_assert(public.vv_list_evidence('10000000-0000-0000-0000-000000000101')='[]'::jsonb,'Chat-wide switch hides evidence metadata');
+select public.qa_assert((public.vv_list_cases()->0->>'evidence_count')::int=0,'Staff inbox hides the disabled file count');
+select public.qa_assert(not exists(select 1 from storage.objects where bucket_id='case-evidence' and name='case-switch/example.png'),'An existing employee lease cannot download after chat-wide revocation');
+select public.qa_denied($q$select public.vv_open_evidence('20000000-0000-0000-0000-000000000101')$q$);
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000101',true);
+select public.vv_set_case_staff_media('10000000-0000-0000-0000-000000000101',true);
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000105',true);
+select public.qa_denied($q$select public.vv_open_evidence('20000000-0000-0000-0000-000000000101')$q$);
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000101',true);
+select public.vv_set_evidence_grant('20000000-0000-0000-0000-000000000101','00000000-0000-0000-0000-000000000105',true);
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000107',true);
 select public.qa_denied($q$select public.vv_open_case('10000000-0000-0000-0000-000000000101')$q$);
 select public.qa_denied($q$select public.vv_open_evidence('20000000-0000-0000-0000-000000000101')$q$);

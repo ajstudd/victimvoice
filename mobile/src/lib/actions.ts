@@ -1,21 +1,49 @@
 import { Linking, Platform } from "react-native";
 import * as Location from "expo-location";
 import { helpMessage, smsComposerUrl } from "./help-message";
+import { freshSosLocation } from "../../../shared/sos";
 export async function openCall(phone: string) {
   await Linking.openURL("tel:" + phone);
 }
 export async function currentLocation() {
-  const permission = await Location.requestForegroundPermissionsAsync();
-  if (permission.status !== "granted")
+  if (!(await requestLocationAccess()))
     throw new Error(
       "Location is off. You can still call or send a message without it.",
     );
+  return withLocationTimeout(async () => toLocation(await Location.getCurrentPositionAsync({
+    accuracy: Location.Accuracy.Balanced,
+  })), 10000);
+}
+export async function requestLocationAccess() {
+  return (await Location.requestForegroundPermissionsAsync()).granted;
+}
+export async function trySosLocation(timeoutMs: number) {
+  try {
+    return await withLocationTimeout(async () => {
+      if (!(await Location.getForegroundPermissionsAsync()).granted) return null;
+      const position = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.Balanced,
+        mayShowUserSettingsDialog: false,
+      });
+      return freshSosLocation(toLocation(position));
+    }, timeoutMs);
+  } catch {
+    return null;
+  }
+}
+function toLocation(position: Location.LocationObject) {
+  return {
+    latitude: position.coords.latitude,
+    longitude: position.coords.longitude,
+    accuracy: position.coords.accuracy,
+    timestamp: position.timestamp,
+  };
+}
+async function withLocationTimeout<T>(read: () => Promise<T>, timeoutMs: number) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const pos = await Promise.race([
-      Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
-      }),
+    return await Promise.race([
+      read(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(
           () =>
@@ -24,23 +52,17 @@ export async function currentLocation() {
                 "Could not get a fresh location. Try again or continue without it.",
               ),
             ),
-          10000,
+          timeoutMs,
         );
       }),
     ]);
-    return {
-      latitude: pos.coords.latitude,
-      longitude: pos.coords.longitude,
-      accuracy: pos.coords.accuracy,
-      timestamp: pos.timestamp,
-    };
   } finally {
     if (timer) clearTimeout(timer);
   }
 }
 export async function composeHelp(
   phones: string[],
-  location?: Awaited<ReturnType<typeof currentLocation>>,
+  location?: ReturnType<typeof toLocation>,
   test = false,
 ) {
   const text = helpMessage(location, test);

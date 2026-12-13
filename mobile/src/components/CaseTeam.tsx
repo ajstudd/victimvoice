@@ -15,6 +15,12 @@ type Member = {
 };
 type File = { id: string; label: string };
 type Grant = { evidence_id: string; worker_id: string };
+type Access = {
+  team: Member[];
+  files: File[];
+  grants: Grant[];
+  mediaAllowed: boolean | null;
+};
 export function CaseTeam({
   requestId,
   eventId,
@@ -23,6 +29,7 @@ export function CaseTeam({
   eventId?: string;
 }) {
   const { session } = useApp();
+  const [mediaAllowed, setMediaAllowed] = useState<boolean | null>(null);
   const [checkedAt, setCheckedAt] = useState(() => Date.now());
   const [team, setTeam] = useState<Member[]>([]),
     [files, setFiles] = useState<File[]>([]),
@@ -40,7 +47,7 @@ export function CaseTeam({
           .rpc("vv_dispatch_team", { p_event: eventId })
           .abortSignal(signal);
         if (r.error) throw r.error;
-        return { team: r.data, files: [], grants: [] };
+        return { team: r.data, files: [], grants: [], mediaAllowed: null };
       }
       if (!requestId) return null;
       const [a, b, d] = await Promise.all([
@@ -53,20 +60,22 @@ export function CaseTeam({
           .abortSignal(signal),
       ]);
       if (a.error || b.error || d.error) throw a.error || b.error || d.error;
-      return { team: a.data.team, files: b.data, grants: d.data };
+      return { team: a.data.team, files: b.data, grants: d.data, mediaAllowed: a.data.staff_media_allowed ?? null };
     },
     [session, requestId, eventId],
   );
   const receive = useCallback(
-    (data: { team: Member[]; files: File[]; grants: Grant[] } | null) => {
+    (data: Access | null) => {
       setCheckedAt(Date.now());
       setTeam(data?.team || []);
       setFiles(data?.files || []);
       setGrants(data?.grants || []);
+      setMediaAllowed(data?.mediaAllowed ?? null);
     },
     [],
   );
   const failed = useCallback((e: unknown) => {
+    setMediaAllowed(null);
     setTeam([]);
     setFiles([]);
     setGrants([]);
@@ -80,6 +89,10 @@ export function CaseTeam({
     try {
       const r = await accountClient(session).rpc(name, args);
       if (r.error) throw r.error;
+      if (name === "vv_set_case_staff_media") {
+        setMediaAllowed(args.p_allowed === true);
+        if (args.p_allowed === false) setGrants([]);
+      }
       setReport("");
       setReason("");
       setMessage("Your access choices have been saved.");
@@ -92,6 +105,24 @@ export function CaseTeam({
   }
   return (
     <View style={{ gap: 12 }}>
+      {requestId && (
+        <Row
+          title="Allow staff media access in this chat"
+          subtitle="Turning this off removes every staff file grant. You can grant individual files again after turning it on."
+          icon="lock"
+          end={
+            <Switch
+              accessibilityLabel="Allow staff media access in this chat"
+              value={mediaAllowed === true}
+              disabled={busy || mediaAllowed === null}
+              onValueChange={(allowed) => void run("vv_set_case_staff_media", {
+                p_request_id: requestId,
+                p_allowed: allowed,
+              })}
+            />
+          }
+        />
+      )}
       <T kind="heading">People assigned to help</T>
       <T kind="caption">
         Supervisors oversee access. You can remove a worker or report a concern.
@@ -170,7 +201,7 @@ export function CaseTeam({
               />
             </>
           )}
-          {requestId && p.accepted_at && files.length > 0 && (
+          {requestId && mediaAllowed === true && p.accepted_at && files.length > 0 && (
             <>
               <T kind="label">Evidence access · Up to 7 days</T>
               <T kind="caption">

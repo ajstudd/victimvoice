@@ -111,6 +111,7 @@ create table if not exists public.vv_oversight_leases (
  expires_at timestamptz not null,primary key(user_id,resource_id,kind)
 );
 alter table public.support_requests add column if not exists scope_id text references public.vv_operating_scopes;
+alter table public.support_requests add column if not exists staff_media_allowed boolean not null default true;
 grant insert(scope_id) on public.support_requests to authenticated;
 -- Legacy assignments referenced the retired staff profile table. Preserve rows while
 -- moving the identity FK to Auth; scoped authorization is checked by every RPC.
@@ -838,14 +839,14 @@ drop policy if exists admin_update_status on public.support_requests;
 create or replace function public.vv_list_cases(p_page integer default 0,p_status text default '',p_search text default '') returns jsonb language plpgsql security definer set search_path='' as $$
 begin
  if not public.vv_staff_mfa() or public.vv_staff_role()='none' then raise exception 'Verified support access required';end if;
- return(select coalesce(jsonb_agg(q),'[]') from(select r.id,case when public.vv_can_work_case(r.id) then left(r.description,180) else 'Private request · record a purpose to open' end as description,r.status,r.harassment_type,r.severity_level,r.created_at,r.scope_id,false as allow_volunteer_support,(select count(*) from public.comments c where c.request_id=r.id) as message_count,(select count(*) from public.vv_case_evidence e where e.request_id=r.id and e.ready) as evidence_count from public.support_requests r
+ return(select coalesce(jsonb_agg(q),'[]') from(select r.id,case when public.vv_can_work_case(r.id) then left(r.description,180) else 'Private request · record a purpose to open' end as description,r.status,r.harassment_type,r.severity_level,r.created_at,r.scope_id,false as allow_volunteer_support,(select count(*) from public.comments c where c.request_id=r.id) as message_count,(select count(*) from public.vv_case_evidence e where e.request_id=r.id and e.ready and public.vv_can_view_evidence(e.id)) as evidence_count from public.support_requests r
  where (public.vv2_case_manager(r.id) or public.vv_can_work_case(r.id)) and (p_status='' or r.status=p_status) and (p_search='' or r.id::text ilike '%'||left(p_search,80)||'%' or (public.vv_can_work_case(r.id) and r.description ilike '%'||left(p_search,80)||'%')) order by case r.severity_level when 'critical' then 0 when 'high' then 1 else 2 end,r.created_at limit 25 offset greatest(0,least(p_page,10000))*25) q);
 end $$;
 create or replace function public.vv_open_case(p_request_id uuid) returns jsonb language plpgsql security definer set search_path='' as $$
 declare result jsonb;
 begin
  if not public.vv_can_access_case(p_request_id) then raise exception 'Case access denied' using errcode='42501';end if;
- select jsonb_build_object('id',r.id,'description',r.description,'status',r.status,'harassment_type',r.harassment_type,'severity_level',r.severity_level,'created_at',r.created_at,'scope_id',r.scope_id,'allow_volunteer_support',false,
+ select jsonb_build_object('id',r.id,'description',r.description,'status',r.status,'harassment_type',r.harassment_type,'severity_level',r.severity_level,'created_at',r.created_at,'scope_id',r.scope_id,'allow_volunteer_support',false,'staff_media_allowed',r.staff_media_allowed,
  'team',(select coalesce(jsonb_agg(t),'[]') from(
  select a.user_id,p.display_name,'employee'::text as role,p.organisation,a.accepted_at from public.vv_case_assignments a join public.vv_staff_profiles p using(user_id) where a.request_id=r.id and a.active and a.expires_at>now() and (a.accepted_at is not null or a.acknowledge_by>now()) and public.vv2_staff_valid(a.user_id,'employee',r.scope_id) and not public.vv_worker_blocked(r.user_id,a.user_id)
  union select l.user_id,public.vv2_name(l.user_id),'oversight','Staff coordinator',now() from public.vv_oversight_leases l where l.kind='case' and l.resource_id=r.id and l.expires_at>now() and (public.vv2_superadmin(l.user_id) or public.vv2_staff_valid(l.user_id,'admin',r.scope_id)) and not public.vv_worker_blocked(r.user_id,l.user_id)) t)) into result from public.support_requests r where id=p_request_id;
@@ -883,14 +884,37 @@ create or replace function public.vv_my_assignments() returns jsonb language sql
 $$;
 create or replace function public.vv_worker_availability(p_on boolean) returns void language plpgsql security definer set search_path='' as $$begin perform public.vv2_staff_availability(p_on);end $$;
 create or replace function public.vv_can_view_evidence(p_evidence uuid) returns boolean language sql stable security definer set search_path='' as $$
- select exists(select 1 from public.vv_case_evidence e join public.support_requests r on r.id=e.request_id where e.id=p_evidence and (r.user_id=auth.uid() or (public.vv_can_work_case(r.id) and exists(select 1 from public.vv_evidence_grants g where g.evidence_id=e.id and g.worker_id=auth.uid() and g.expires_at>now()))));
+ select exists(select 1 from public.vv_case_evidence e join public.support_requests r on r.id=e.request_id where e.id=p_evidence and (r.user_id=auth.uid() or (r.staff_media_allowed and public.vv_can_work_case(r.id) and exists(select 1 from public.vv_evidence_grants g where g.evidence_id=e.id and g.worker_id=auth.uid() and g.expires_at>now()))));
 $$;
+create or replace function public.vv_set_case_staff_media(p_request_id uuid,p_allowed boolean)
+returns void language plpgsql security definer set search_path='' as $$
+begin
+ if p_allowed is null then raise exception 'Choose whether staff can open media for this chat';end if;
+ update public.support_requests set staff_media_allowed=p_allowed
+ where id=p_request_id and user_id=auth.uid() and staff_media_allowed is distinct from p_allowed;
+ if not found then
+   if not exists(select 1 from public.support_requests where id=p_request_id and user_id=auth.uid()) then
+     raise exception 'Only the case owner can change media access' using errcode='42501';
+   end if;
+   return;
+ end if;
+ if not p_allowed then
+   delete from public.vv_evidence_grants g using public.vv_case_evidence e
+   where e.request_id=p_request_id and g.evidence_id=e.id;
+   delete from public.vv_evidence_leases l using public.vv_case_evidence e
+   where e.request_id=p_request_id and l.evidence_id=e.id and l.user_id<>auth.uid();
+ end if;
+ perform public.vv_log_case(p_request_id,case when p_allowed then 'case_media_enabled' else 'case_media_disabled' end);
+end $$;
+revoke all on function public.vv_set_case_staff_media(uuid,boolean) from public,anon;
+grant execute on function public.vv_set_case_staff_media(uuid,boolean) to authenticated;
 create or replace function public.vv_set_evidence_grant(p_evidence uuid,p_worker uuid,p_allowed boolean) returns void language plpgsql security definer set search_path='' as $$
 declare r public.support_requests;
 begin
- select s.* into r from public.support_requests s join public.vv_case_evidence e on e.request_id=s.id where e.id=p_evidence and s.user_id=auth.uid();
+ select s.* into r from public.support_requests s join public.vv_case_evidence e on e.request_id=s.id where e.id=p_evidence and s.user_id=auth.uid() for update of s;
  if not found then raise exception 'Only the case owner can share this evidence';end if;
  if p_allowed then
+ if not r.staff_media_allowed then raise exception 'Turn on staff media access for this chat first';end if;
  if public.vv_worker_blocked(auth.uid(),p_worker) or not ((public.vv2_staff_valid(p_worker,'employee',r.scope_id) and exists(select 1 from public.vv_case_assignments where request_id=r.id and user_id=p_worker and active and accepted_at is not null and expires_at>now())) or ((public.vv2_superadmin(p_worker) or public.vv2_staff_valid(p_worker,'admin',r.scope_id)) and exists(select 1 from public.vv_oversight_leases where user_id=p_worker and resource_id=r.id and kind='case' and expires_at>now()))) then raise exception 'Choose a current employee or coordinator shown in your case team';end if;
  insert into public.vv_evidence_grants values(p_evidence,p_worker,auth.uid(),now()+interval '7 days') on conflict(evidence_id,worker_id) do update set expires_at=excluded.expires_at;
  else delete from public.vv_evidence_grants where evidence_id=p_evidence and worker_id=p_worker;delete from public.vv_evidence_leases where evidence_id=p_evidence and user_id=p_worker;end if;

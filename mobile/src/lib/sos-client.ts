@@ -4,6 +4,7 @@ import type { SmsState, SosContact, SosLocation } from "../../../shared/sos";
 export type SosPreferences = {
   alias: string;
   callback: string;
+  includeLocation?: boolean;
   region: string;
   relay: boolean;
   volunteers: boolean;
@@ -28,6 +29,7 @@ export type LocalSos = {
 export const defaultSosPreferences: SosPreferences = {
   alias: "",
   callback: "",
+  includeLocation: false,
   region: "",
   relay: false,
   volunteers: false,

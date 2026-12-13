@@ -21,7 +21,9 @@ export function PurposeAccess({
     [busy, setBusy] = useState(false),
     [root, setRoot] = useState(false),
     [scopes, setScopes] = useState<OperatingScope[]>([]),
-    [area, setArea] = useState("");
+    [area, setArea] = useState(""),
+    [areaReason, setAreaReason] = useState(""),
+    [areaNotice, setAreaNotice] = useState("");
   useEffect(() => {
     let live = true;
     void supportRpc<WorkforceContext>("vv2_context")
@@ -116,7 +118,7 @@ export function PurposeAccess({
           <p>
             {scopeId
               ? "Changing area revokes previous assignments and evidence grants."
-              : "This request needs an area before a local admin can assign an employee."}
+              : "Assign an area before assigning an employee. The case owner can grant access to files after the employee accepts."}
           </p>
           <label>
             Service area
@@ -133,18 +135,32 @@ export function PurposeAccess({
               ))}
             </select>
           </label>
+          <label>
+            Reason for area assignment
+            <textarea
+              minLength={15}
+              maxLength={500}
+              value={areaReason}
+              onChange={(event) => setAreaReason(event.target.value)}
+              style={{ width: "100%", padding: 12 }}
+            />
+          </label>
           <button
             type="button"
             className="support-secondary-button"
-            disabled={!area || busy || reason.trim().length < 15}
+            disabled={!area || busy || areaReason.trim().length < 15}
             onClick={async () => {
               setBusy(true);
+              setError("");
+              setAreaNotice("");
               try {
                 await supportRpc("vv2_set_case_scope", {
                   p_request: id,
                   p_scope: area,
-                  p_reason: reason,
+                  p_reason: areaReason,
                 });
+                setAreaReason("");
+                setAreaNotice("Area saved. Open the workspace to assign an employee.");
                 onChanged?.();
               } catch (e) {
                 setError((e as Error).message);
@@ -153,8 +169,9 @@ export function PurposeAccess({
               }
             }}
           >
-            Save area with reason above
+            Save service area
           </button>
+          {areaNotice && <p role="status">{areaNotice}</p>}
         </details>
       )}
       {error && <p role="alert">{error}</p>}

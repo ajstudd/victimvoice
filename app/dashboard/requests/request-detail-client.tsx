@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { Comments } from "@/components/comments";
 import { EvidencePanel } from "@/components/evidence-panel";
 import { SupportConsent } from "@/components/support-consent";
@@ -8,6 +9,7 @@ import { RequestType } from "@/lib/types";
 import { statusCopy, timeAgo, topicLabel } from "@/shared/support-copy";
 
 export function RequestDetailClient({ request }: { request: RequestType }) {
+  const [filesRevision, setFilesRevision] = useState(0);
   const legacy = [
     ["Name of the person involved", request.accusedName],
     ["Their address", request.accusedAddress],
@@ -32,10 +34,10 @@ export function RequestDetailClient({ request }: { request: RequestType }) {
             <p>Topic: {topicLabel(request.harassmentType)}</p>
           </div>
           <div className="vv-card">
-            <EvidencePanel key={`evidence:${request._id}`} requestId={request._id} owner />
+            <EvidencePanel key={`evidence:${request._id}`} requestId={request._id} owner onEvidenceAdded={() => setFilesRevision((value) => value + 1)} />
           </div>
           <div className="vv-card">
-            <SupportConsent key={`consent:${request._id}`} requestId={request._id} />
+            <SupportConsent key={`consent:${request._id}`} requestId={request._id} filesRevision={filesRevision} />
           </div>
           {(legacy.length > 0 || request.evidence.length > 0) && (
             <details className="vv-card vv-legacy">
