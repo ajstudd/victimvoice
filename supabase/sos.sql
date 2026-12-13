@@ -137,8 +137,13 @@ begin
  end if;
  return target;
 end $$;
+-- The workforce installation narrows this to active administrative areas.
+create or replace function public.vv_sos_region_open(p_region text)
+returns boolean language sql stable set search_path='' as $$
+ select exists(select 1 from public.vv_sos_regions where id=p_region);
+$$;
 create or replace function public.vv_sos_start(p_id uuid,p_alias text,p_contacts jsonb,p_region text,p_relay boolean,p_volunteers boolean,p_police boolean,p_location jsonb default null,p_callback text default null) returns uuid language plpgsql security definer set search_path='' as $$
-declare uid uuid=auth.uid(); c jsonb; pos extensions.geography; lat double precision;lon double precision; ts timestamptz;acc double precision; area text;agency uuid;agency_count integer; prior public.vv_sos_events;
+declare uid uuid=auth.uid(); c jsonb; pos extensions.geography; lat double precision;lon double precision; ts timestamptz;acc double precision; area text;hint text;agency uuid;agency_count integer; prior public.vv_sos_events;
 begin
  if uid is null or not exists(select 1 from auth.users where id=uid and (email is not null or phone is not null)) then raise exception 'Sign in required';end if;
  perform pg_advisory_xact_lock(hashtextextended(uid::text,7));
@@ -150,9 +155,12 @@ begin
   lat=(p_location->>'latitude')::double precision;lon=(p_location->>'longitude')::double precision;ts=to_timestamp((p_location->>'timestamp')::double precision/1000);acc=(p_location->>'accuracy')::double precision;
   if lat between -90 and 90 and lon between -180 and 180 and ts between now()-interval '1 minute' and now() and acc>=0 and acc<=5000 then pos=extensions.st_setsrid(extensions.st_makepoint(lon,lat),4326)::extensions.geography;else ts=null;acc=null;end if;
  end if;
+ -- A saved region can be retired or removed. Preserve contact delivery and
+ -- only use active regions for new emergency routing.
+ if p_region is not null and public.vv_sos_region_open(p_region) then hint:=p_region;end if;
  -- A selected region is a UI hint. Only reviewed geography can authorize matching.
- select id into area from public.vv_sos_regions where boundary is not null and verified_at is not null and extensions.st_covers(boundary::extensions.geometry,pos::extensions.geometry) order by id limit 1;
- insert into public.vv_sos_events(id,user_id,alias,callback,position,position_at,accuracy,region_id,relay,volunteers,police,routing) values(p_id,uid,btrim(p_alias),p_callback,pos,ts,acc,coalesce(area,p_region),p_relay,p_volunteers,p_police,case when not p_police then 'not_requested' when pos is null then 'location_unavailable' else 'no_verified_route' end);
+ select id into area from public.vv_sos_regions where public.vv_sos_region_open(id) and boundary is not null and verified_at is not null and extensions.st_covers(boundary::extensions.geometry,pos::extensions.geometry) order by id limit 1;
+ insert into public.vv_sos_events(id,user_id,alias,callback,position,position_at,accuracy,region_id,relay,volunteers,police,routing) values(p_id,uid,btrim(p_alias),p_callback,pos,ts,acc,coalesce(area,hint),p_relay,p_volunteers,p_police,case when not p_police then 'not_requested' when pos is null then 'location_unavailable' else 'no_verified_route' end);
  for c in select * from jsonb_array_elements(p_contacts) loop
   if length(btrim(c->>'name')) not between 1 and 100 or (c->>'phone') !~ '^\+[1-9][0-9]{7,14}$' then raise exception 'Invalid contact';end if;
   insert into public.vv_sos_recipients(event_id,contact_id,name,phone) values(p_id,(c->>'id')::uuid,c->>'name',c->>'phone');
@@ -165,7 +173,7 @@ begin
    order by extensions.st_distance(r.position,pos) limit 3;
  end if;
  if p_police and pos is not null and acc is not null then
-  select count(*),(array_agg(id))[1] into agency_count,agency from public.vv_sos_agencies where enabled and verified_at is not null and boundary is not null and extensions.st_covers(boundary::extensions.geometry,extensions.st_buffer(pos,greatest(acc,1))::extensions.geometry);
+  select count(*),(array_agg(id))[1] into agency_count,agency from public.vv_sos_agencies where enabled and public.vv_sos_region_open(region_id) and verified_at is not null and boundary is not null and extensions.st_covers(boundary::extensions.geometry,extensions.st_buffer(pos,greatest(acc,1))::extensions.geometry);
   if agency_count=1 then
    update public.vv_sos_events set region_id=(select region_id from public.vv_sos_agencies where id=agency) where id=p_id;
    insert into public.vv_sos_offers(event_id,responder_id) select p_id,user_id from public.vv_sos_responders where user_id<>uid and approved and kind='police' and agency_id=agency and duty_until>now() limit 3 on conflict do nothing;

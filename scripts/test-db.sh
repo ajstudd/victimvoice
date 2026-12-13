@@ -14,6 +14,7 @@ cat > "$test_dir/bootstrap.sql" <<'SQL'
 -- Minimal Supabase Auth contract for offline policy tests, not a replacement Auth service.
 create role anon nologin;
 create role authenticated nologin;
+create role service_role nologin;
 create schema auth;
 create table auth.users(id uuid primary key, email text, phone text);
 create function auth.uid() returns uuid language sql stable as $$
@@ -35,4 +36,7 @@ psql -h "$test_dir" -p 55440 -U postgres -d postgres -v ON_ERROR_STOP=1 \
   -f "$project_dir/supabase/tests/support-access.sql" \
   -f "$project_dir/supabase/journey-sharing.sql" \
   -f "$project_dir/supabase/journey-sharing.sql" \
-  -f "$project_dir/supabase/tests/journey-sharing.sql"
+  -f "$project_dir/supabase/tests/journey-sharing.sql" \
+  -f "$project_dir/supabase/journey-checkins.sql" \
+  -f "$project_dir/supabase/journey-checkins.sql" \
+  -f "$project_dir/supabase/tests/journey-checkins.sql"

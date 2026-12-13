@@ -4,22 +4,22 @@
 
 Software setup does not establish police or volunteer operational coverage. No real alert was sent during development.
 
-Status on 4 November 2026: additive schema applied and verified in `pkjnhdrookwdbaavsjks`; both Edge Functions deployed; worker secret stored in Edge Secrets/Vault; minute outbox and hourly retention jobs active. Hosted anonymous/private and worker grants verified. The user added the three Twilio secrets; their presence was checked and `VV_ENABLE_SMS_RELAY=true` was set. Hosted capabilities now report `relay:true, push:false`. Configuration formats passed the endpoint checks; Twilio authentication, sender routing and real delivery are not yet tested. No queued SMS existed when enabling. Responder push remains disabled pending Firebase/Expo setup. All three region boundaries remain unreviewed; no agency or approved emergency responder is onboarded.
+Status on 13 December 2026: the Android 1.2.4 preview embeds Eusuf’s Supabase project `sjjlxuxqzcirvrquqbwa`. The deployed SOS endpoint reports Backup SMS enabled. An end-to-end test through the app with a consenting recipient is pending. Responder push remains disabled pending Firebase/Expo setup and approved receiving teams.
 
 ## 1. Add the backend tables and policies
 
-Open the existing Supabase project `pkjnhdrookwdbaavsjks` → SQL Editor. Paste and run the **contents** of `sos.sql`, not its filename. This is additive/repeatable and preserves existing support records. It respects an existing PostGIS extension schema and does not move that extension.
+For a fresh deployment, open the target Supabase project’s SQL Editor. Apply the contents of `sos.sql`. This is additive and repeatable, preserves existing support records, and respects the existing PostGIS extension schema.
 
 It creates the three requested pilot regions with geographic matching and police dispatch disabled until reviewed boundaries and receiving teams exist. Tripura means the whole state; individual district/station onboarding remains visible as pending.
 
 ## 2. Deploy the two Edge Functions
 
-The CLI is now authenticated to the correct owner account and both functions have been deployed. For later redeployment, use that account. Never paste account tokens into this chat.
+Use a Supabase CLI account with access to Eusuf’s project. Both functions are already deployed there.
 
 ```sh
 supabase login
-supabase functions deploy sos --project-ref pkjnhdrookwdbaavsjks
-supabase functions deploy sos-callback --project-ref pkjnhdrookwdbaavsjks
+supabase functions deploy sos --project-ref sjjlxuxqzcirvrquqbwa
+supabase functions deploy sos-callback --project-ref sjjlxuxqzcirvrquqbwa
 ```
 
 The config disables the legacy JWT gateway for these endpoints because the main endpoint explicitly authenticates every write through Supabase Auth, and the callback endpoint requires a validated Twilio signature. This does not disable authentication in the handler. The public GET returns non-sensitive feature availability only.
@@ -45,10 +45,16 @@ Twilio messages require an operational sender/destination route, sufficient prov
 
 The endpoint starts bounded background work after an incident/report. For process interruption recovery, create two secrets in Supabase Vault:
 
-- `vv_sos_worker_url`: `https://pkjnhdrookwdbaavsjks.supabase.co/functions/v1/sos`
+- `vv_sos_worker_url`: `https://sjjlxuxqzcirvrquqbwa.supabase.co/functions/v1/sos` for Eusuf’s project.
 - `vv_sos_worker_secret`: the same value as `VV_SOS_WORKER_SECRET`.
 
-This has now been configured on the hosted project. For a fresh deployment, review and run `sos-worker.sql`. It schedules a once-per-minute outbox drain plus hourly privacy cleanup. SOS events and their contact/location snapshots are removed after seven days; expired responder duty locations are cleared at the next hourly run. This is separate from support case/evidence retention. No credential is embedded in the SQL file. Claimed requests with ambiguous external results are marked unknown and never automatically resent. Jobs older than five minutes, or belonging to closed incidents, are not sent.
+For a fresh deployment, review and run `sos-worker.sql`. It schedules a once-per-minute outbox drain and hourly privacy cleanup. The cleanup removes SOS events and their contact and location snapshots after seven days and clears expired responder duty locations at the next hourly run. Support cases and evidence have a separate retention policy. The worker marks claimed requests with ambiguous delivery results as unknown and skips automatic retries. It skips jobs older than five minutes and jobs for closed incidents.
+
+### Journey check-in texts
+
+Apply `journey-checkins.sql` before deploying the updated `sos` Edge Function. Journey uses the same authenticated minute job and Twilio sender. Its opt-in requires a signed-in account and a successful worker run within the previous three minutes. To verify readiness, check `vv_journey_checkin_worker.last_ready_at` after a scheduled run, then test the app with a consenting recipient.
+
+The worker can claim texts for five minutes after the deadline. Journey has its own limits of ten starts per account in 24 hours and fifty text attempts per UTC day across the service. Recipient phone numbers are cleared on claim, cancellation, or expiry. The remaining check-in records expire after two days. Completing or extending an armed timer requires a server response.
 
 ## 5. Configure Android push
 
@@ -68,10 +74,12 @@ Case-support volunteers do not automatically gain emergency roles. Responders se
 
 ## 7. Install the new Android build
 
-Direct SIM sending and notifications add native code. Install `mobile/artifacts/VictimVoice-SOS-pilot-1.2.0.apk`, the new signed 1.2.0 APK **over the existing app, without uninstalling**. Old OTA-only builds cannot gain these native capabilities. During setup, allow SMS and choose a default SMS SIM in the phone's settings. The app does not request SMS inbox-reading permission.
+Install the signed `mobile/artifacts/VictimVoice-1.2.4-preview.apk` over the existing app. Keep the app installed during the upgrade to preserve device-bound private data. To send directly from the phone, allow Android SMS access and choose a default SMS SIM in the phone’s settings. Location is optional.
 
-Settings → Safety message setup records the alert name, optional callback number, selected pilot area and individual cloud-channel consents. The Help send action directly attempts the selected contact SMS. A separate explicitly labeled SMS-composer option remains for denied/unsupported configurations. Offline SIM sending does not imply a backend alert was received.
+In Get help, choose or add a trusted contact. Use Safety message setup to enter the name the contact will see, check the sending method, and tap Save safety preferences. The setup screen shows whether the phone can send direct SMS and whether the backend offers Backup SMS. Contacts and preferences are stored on the phone for the current account or guest mode.
 
 ## Verification remaining before an operational pilot
+
+Apply `sos-resolution.sql` after the scoped workforce SQL, and deploy the updated SOS Edge Function. When a safety request is marked resolved, pending dispatch stops. Alerted trusted contacts can receive a resolution text. Previously notified or assigned responders get an in-app status update and can receive push when configured. The emergency desk shows the new status and alerts open desks when an active request resolves. The app shows closure sync and follow-up delivery separately. SIM-only updates use the original phone. Calls to 112 and messages sent manually outside the app do not create a Victim Voice notification record.
 
 Use consenting test recipients and agreed agency test channels. Verify physical single/dual-SIM devices, denied permission, radio/network failure, no SIM/data, background/process restarts, carrier callbacks, Twilio accepted/delivered/unknown outcomes, signed callbacks, push arrival and role-revocation tests on the hosted project. Never test by sending unsolicited live police/emergency messages. No operational response time is promised by the software setup.

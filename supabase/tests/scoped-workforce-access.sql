@@ -63,17 +63,22 @@ select public.vv2_update_scope('bhopal','Bhopal','city','madhya_pradesh',2,
  public.vv2_preview_scope_move('bhopal','madhya_pradesh',2));
 select public.vv2_update_scope(:'new_area','Fictional service area','service_area','bhopal',1);
 select public.qa_denied(format('select public.vv2_remove_scope(%L,1,false)',:'new_area'));
-select public.vv2_remove_scope(:'new_area',2,false);
+select public.vv2_remove_scope(:'new_area',2,true);
+select public.qa_assert(exists(select 1 from jsonb_array_elements(public.vv2_scopes(true)) s
+ where s->>'id'=:'new_area' and s->>'retired_at' is not null and (s->>'can_delete')::boolean),
+ 'Retirement itself does not block deletion of an unused custom area');
+select public.vv2_remove_scope(:'new_area',3,false);
 select public.qa_assert(not exists(select 1 from jsonb_array_elements(public.vv2_scopes(true)) s where s->>'id'=:'new_area'),
- 'Deleted unused area is removed from the directory');
+ 'Deleted retired area is removed from the directory');
 select public.qa_assert((select count(*) from jsonb_array_elements(public.vv2_console()->'audit') a
- where a->'details'->>'area_id'=:'new_area')=3,'Deleted area retains creation, edit and deletion audit events');
+ where a->'details'->>'area_id'=:'new_area')=4,'Deleted area retains its lifecycle audit events');
 select public.vv2_create_scope('Fictional linked district','district','odisha') as linked_area \gset
 select public.vv2_invite_staff('00000000-0000-0000-0000-000000000110','admin',:'linked_area','Fictional admin','Test org','review-111',true) as retired_token \gset
 select public.qa_denied(format('select public.vv2_remove_scope(%L,1,false)',:'linked_area'));
 select public.vv2_remove_scope(:'linked_area',1,true);
 select public.qa_assert((select s->>'retired_at' from jsonb_array_elements(public.vv2_scopes(true)) s where s->>'id'=:'linked_area') is not null,
  'A retired area is still visible in the directory');
+select public.qa_denied(format('select public.vv2_remove_scope(%L,2,false)',:'linked_area'));
 select public.qa_denied(format('select public.vv2_create_scope(%L,%L,%L)','Child of retired area','city',:'linked_area'));
 select public.qa_denied(format('select public.vv2_invite_staff(%L,%L,%L,%L,%L,%L,true)',
  '00000000-0000-0000-0000-000000000110','admin',:'linked_area','Fictional admin','Test org','review-112'));
@@ -238,6 +243,7 @@ select public.qa_assert(not has_table_privilege('authenticated','public.admin_us
 set local role authenticated;
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000102',true);
 select public.vv2_remove_scope('tripura',1,true);
+select public.qa_denied($q$select public.vv2_remove_scope('tripura',2,false)$q$);
 select public.qa_assert(not exists(select 1 from jsonb_array_elements(public.vv2_scopes()) s where s->>'id'='tripura'),
  'Retired area is hidden from public intake');
 select public.qa_assert(exists(select 1 from jsonb_array_elements(public.vv2_console()->'applications') a where a->>'scope_id'='tripura'),

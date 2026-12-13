@@ -6,29 +6,39 @@ Implemented scoped model, November 2026. The database-only `admin_users` table i
 
 `/admin` checks the signed-in account and opens `/admin/team` for superadmins/area admins, `/admin/dashboard` for employees, and `/admin/emergency` for approved responders. Signed-out visitors go to staff sign-in; accounts without staff/responding privileges go to `/join`. Backend authorization still controls every operation.
 
-`/admin/team` contains personnel/access management and the employee volunteer-review/assignment workspace. `/join` handles signed-in account references, MFA and accepting staff invitations; it has no personnel directory, review queue or management controls. Existing staff can also accept renewed/additional-scope invitations there. Google, password and phone sign-in preserve the invitation destination through an exact allowlist.
+`/admin/team` contains personnel/access management and the employee volunteer-review/assignment workspace. `/join` handles invited work profiles, application status, authenticator verification and staff activation. Sign-in preserves the invitation destination through an exact allowlist. Existing invitation codes can still be accepted at `/join`.
 
 `/team` is a compatibility entry for older bookmarks and installed app links: staff management roles go to `/admin/team`, and everyone else goes to `/join`. It uses the browser's authenticated session because the existing web Auth session lives in browser storage. There is no second backend or role grant at this URL.
 
 ## Appoint an area admin
 
-1. The person signs in on the website, opens `/join`, and sets up their authenticator. They copy their own account reference.
-2. The superadmin completes the organisation’s identity, reference, interview, training and confidentiality checks outside the invitation form. Store verification records in a restricted system; enter only a reference here.
-3. In `/admin/team` → Invitations, choose an existing state/city/service area and invite that verified account as an admin. Create any missing area in **Team & access → Administrative areas** before inviting its admin.
-4. The code appears in a popup immediately. Copy and share it privately with the named person. The product does not email or text the code. It expires in seven days, works once, and only the invited account can accept it at `/join` after MFA.
-5. Admin membership needs a new reviewed invitation after 90 days. Suspending an admin also invalidates employees sponsored by that admin and volunteer eligibility dependent on that approval chain.
+1. In **Team & access → Invitations**, choose **Area admin**, enter the work email and create a private invitation link. Copy the link and share it directly with the recipient. The seven-day link is tied to that verified email. An applicant can create an account through Google with the invited email or use an existing verified email/password account.
+2. The recipient submits their work profile. The superadmin opens **Pending review**, completes the organisation’s identity, reference, interview, training and confidentiality checks, and enters the restricted review record reference.
+3. Select the existing state, city or service area and record any responsibilities. Create missing areas in **Team & access → Administrative areas**.
+4. After approval, the recipient returns to `/join`, verifies their authenticator and activates access within seven days. The dashboard can revoke invitations before activation. Admin membership needs a new reviewed invitation after 90 days. Suspending an admin also invalidates employees sponsored by that admin and volunteer eligibility dependent on that approval chain.
+
+### Configure invitation email on Eusuf’s Supabase project
+
+Apply the updated `supabase/scoped-workforce.sql` before publishing the dashboard. The copy-link delivery option uses the existing sign-in site and requires only the SQL and dashboard updates. To also send invitations directly from the dashboard, set up Resend.
+
+1. Verify a sending domain in Resend. Create a sending-only API key for that domain. Keep email tracking disabled on the sending domain to avoid rewriting private invite links.
+2. In **Supabase → Edge Functions → Secrets** on project `sjjlxuxqzcirvrquqbwa`, set `RESEND_API_KEY`, `RESEND_FROM_EMAIL` (an address on the verified domain), and `VV_INVITE_SITE_URL` (`https://victimvoice.vercel.app` for the hosted site).
+3. Deploy `staff-invitations` with `supabase functions deploy staff-invitations --project-ref sjjlxuxqzcirvrquqbwa`.
+4. Send an invitation to a consenting test recipient and verify signup, review and activation. The queue labels a Resend acceptance separately from profile submission. If Resend does not confirm a send, use **Retry email** on the same invitation.
 
 ## Manage administrative areas
 
-Area admins can view their delegated areas. Verified superadmins can create and edit areas. Before moving an area, the dashboard shows which staff members would gain or lose scope for it and its descendants.
+Area admins can view their delegated areas. Verified superadmins can create, edit, retire, reactivate and delete eligible areas. Before moving an area, the dashboard shows which staff members would gain or lose scope for it and its descendants.
 
-Delete is available for unused custom areas with no children. For an area with existing records, retirement closes new staff invitations, pending invitation acceptance, public intake and case handovers. Retire or move active children before retiring their parent. Existing assignments, records and response settings remain in place. Area changes are recorded in the governance audit.
+Delete is available for unused custom areas with no children, linked work or reviewed emergency coverage. Retirement pauses new staff invitations, invitation acceptance, intake, case handovers and emergency routing. Existing assignments and records are kept. Retire or move active children before retiring their parent. Reactivating an area restores its saved intake settings. Reactivate a retired parent before its children. Area changes are recorded in the governance audit.
 
-For an existing installation, reapply `supabase/scoped-workforce.sql` before releasing the dashboard and intake form updates. The script preserves existing areas and their links. The updated web and mobile intake forms show areas that currently accept submissions.
+Use **App availability** to open support intake and volunteer applications independently. Opening volunteer applications in a new area creates a response directory entry. Use **Emergency Desk → Coverage** to review boundaries and configure matching. The app searches the corresponding list for support, applications and SOS setup.
+
+For an existing installation, apply the updated `sos.sql`, `safety-governance.sql`, `responder-contact-privacy.sql`, `scoped-workforce.sql` and `sos-resolution.sql` in that order, then deploy the updated SOS Edge Function before releasing the web and Android clients.
 
 ## Add employees and assign support
 
-1. The area admin repeats the verified-account invitation flow for an employee within their own delegated area. An admin cannot appoint another admin or widen their area. Superadmins first appoint an accountable admin; that admin sponsors employees.
+1. The area admin uses the same invitation and review flow for an employee within their own delegated area. Superadmins appoint area admins. Those admins sponsor employees.
 2. Employees mark themselves available in `/admin/team` for up to four hours. Admins assign available local employees from the support inbox. Each employee can hold at most five current cases.
 3. Employees acknowledge each assignment and confirm no conflict in Team & access → My assignments. Until acknowledgment, they receive only assignment metadata. Acknowledgment is due in 15 minutes; case access lasts up to seven days and stops on closure, expiry, blocking, review expiry or role revocation.
 4. New support requests may choose a pilot service area without location permission. Existing requests have no area and require superadmin triage. Before opening a case, a superadmin can assign its area with a recorded reason. Reassigning the area removes old assignments, oversight leases and evidence grants.
@@ -37,7 +47,7 @@ For an existing installation, reapply `supabase/scoped-workforce.sql` before rel
 
 ## Review a public volunteer application
 
-1. In the app, Settings → Offer support lets any verified normal account choose Bhopal, Tripura or Bhubaneswar and apply. Applying does not require staff MFA, grant a staff role, reveal a victim, or put the applicant on duty. Do not use a staff account as a volunteer account.
+1. Managers can copy or email the public volunteer application link from **Team & access → Invitations**. In the app, **Settings → Offer support** lets a verified normal account choose an area and apply. Staff and volunteer response roles use separate approved accounts.
 2. A local employee opens Team & access → Volunteer applications, confirms no conflict and takes the review. The form records identity, verified contact, references, interview, training, confidentiality and local-area checks plus a restricted review reference and reason. A checkmark records the reviewer’s attestation; it is not an automated identity/background check.
 3. Request changes or deny with an understandable reason. The app shows that decision. The applicant can correct their information and submit a note for reconsideration; the reviewer can read that note. Historical decisions remain in the audit log.
 4. An independent local admin opens the current employee review and records a supervision/buddy plan before authorizing field response. The employee cannot authorize their own review. Initial eligibility lasts at most 30 days, depends on current reviewers/approvers, and allows only one active physical-response acknowledgment at a time.

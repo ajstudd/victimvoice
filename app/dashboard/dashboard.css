@@ -326,6 +326,20 @@
   font: inherit;
   resize: vertical;
 }
+.vv-form .vv-area-field {
+  width: 100%;
+  min-height: 48px;
+  padding: 12px;
+  border: 1px solid var(--vv-line);
+  border-radius: 12px;
+  background: var(--vv-field);
+  color: var(--vv-ink);
+  font: inherit;
+}
+.vv-form input.vv-area-field {
+  margin-bottom: 12px;
+}
+.vv-form .vv-area-field:focus,
 .vv-form textarea:focus {
   outline: none;
   border-color: var(--vv-jade);

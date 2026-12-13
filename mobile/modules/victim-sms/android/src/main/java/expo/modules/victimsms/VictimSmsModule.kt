@@ -72,12 +72,22 @@ class SmsStatusReceiver : BroadcastReceiver() {
 }
 class VictimSmsModule : Module() {
   private fun context(): Context = appContext.reactContext?.applicationContext ?: throw IllegalStateException("App context unavailable")
-  private fun usable(context: Context): Boolean = context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_MESSAGING) && SubscriptionManager.isValidSubscriptionId(SubscriptionManager.getDefaultSmsSubscriptionId())
+  private fun supportsSms(context: Context): Boolean {
+    val feature = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      PackageManager.FEATURE_TELEPHONY_MESSAGING
+    } else {
+      PackageManager.FEATURE_TELEPHONY
+    }
+    return context.packageManager.hasSystemFeature(feature)
+  }
+  private fun hasDefaultSmsSim(): Boolean =
+    SubscriptionManager.isValidSubscriptionId(SubscriptionManager.getDefaultSmsSubscriptionId())
   override fun definition() = ModuleDefinition {
     Name("VictimSms")
     Function("capabilities") {
       val c = context()
-      mapOf("supported" to c.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_MESSAGING), "defaultSim" to usable(c), "permission" to (c.checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED))
+      val supported = supportsSms(c)
+      mapOf("supported" to supported, "defaultSim" to (supported && hasDefaultSmsSim()), "permission" to (c.checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED))
     }
     AsyncFunction("getAttemptAsync") { id: String -> SmsAttempts.summary(SmsAttempts.read(context(), id)) }
     AsyncFunction("attachRelayAsync") { id: String, endpoint: String, token: String, event: String, contact: String ->
@@ -94,7 +104,7 @@ class VictimSmsModule : Module() {
         val prior = SmsAttempts.read(c, id)
         if (prior != null) return@AsyncFunction SmsAttempts.summary(prior)
         SmsAttempts.prune(c)
-        if (!usable(c) || c.checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+        if (!supportsSms(c) || !hasDefaultSmsSim() || c.checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
           val unavailable = JSONObject().put("started",System.currentTimeMillis()).put("parts",1).put("forced","unavailable")
           SmsAttempts.store(c,id,unavailable); RelaySecrets.enqueue(c,id)
           return@AsyncFunction SmsAttempts.summary(unavailable)

@@ -31,7 +31,7 @@ type AccessChange = {
 
 type Action =
   | { kind: "add" }
-  | { kind: "edit" | "delete" | "retire"; area: OperatingScope };
+  | { kind: "edit" | "delete" | "retire" | "reactivate" | "intake"; area: OperatingScope };
 
 export function AdministrativeAreas({
   areas,
@@ -50,6 +50,10 @@ export function AdministrativeAreas({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [query, setQuery] = useState("");
+  const [support, setSupport] = useState(false);
+  const [volunteer, setVolunteer] = useState(false);
+  const [source, setSource] = useState("");
   const addButton = useRef<HTMLButtonElement>(null);
   const actionButton = useRef<HTMLElement | null>(null);
 
@@ -66,6 +70,9 @@ export function AdministrativeAreas({
     return path;
   }
   const paths = new Map(areas.map((area) => [area.id, ancestors(area)]));
+  const visible = areas.filter((area) =>
+    [...(paths.get(area.id) ?? []), area].some(({ name }) =>
+      name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
 
   function open(next: Action) {
     const area = next.kind === "add" ? null : next.area;
@@ -74,6 +81,9 @@ export function AdministrativeAreas({
     setName(area?.name ?? "");
     setKind(area?.kind ?? "city");
     setParent(area?.parent_id ?? "");
+    setSupport(area?.accept_applications === true);
+    setVolunteer(area?.accept_volunteers === true);
+    setSource("");
     setChanges(null);
     setError("");
     setNotice("");
@@ -112,6 +122,8 @@ export function AdministrativeAreas({
     edit: "Edit administrative area",
     delete: "Delete administrative area",
     retire: "Retire administrative area",
+    reactivate: "Reactivate administrative area",
+    intake: "App availability",
   };
 
   return (
@@ -133,11 +145,19 @@ export function AdministrativeAreas({
       </div>
       {notice && <p className="tm-banner" role="status">{notice}</p>}
       {!action && error && <p className="tm-alert" role="alert">{error}</p>}
-      {areas.length === 0 ? (
-        <p className="tm-areas-empty">No administrative areas available.</p>
+      {areas.length > 0 && (
+        <div style={{ padding: "0 24px 16px" }} className="tm-form">
+          <label className="tm-field">
+            <span>Search areas</span>
+            <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
+          </label>
+        </div>
+      )}
+      {visible.length === 0 ? (
+        <p className="tm-areas-empty">{areas.length ? "No areas match your search." : "No administrative areas available."}</p>
       ) : (
         <ul className="tm-area-list">
-          {areas.map((area) => {
+          {visible.map((area) => {
             const path = paths.get(area.id)?.map((item) => item.name).join(" / ");
             const activeChildren = areas.some(
               (child) => child.parent_id === area.id && !child.retired_at,
@@ -152,6 +172,8 @@ export function AdministrativeAreas({
                   <p>
                     {typeLabel}
                     {path && <> · {path}</>}
+                    {!area.retired_at && area.accept_applications && <> · Support intake</>}
+                    {!area.retired_at && area.accept_volunteers && <> · Volunteer applications</>}
                   </p>
                 </div>
                 {canManage && (
@@ -165,7 +187,11 @@ export function AdministrativeAreas({
                         Edit
                       </button>
                     )}
-                    {area.can_delete ? (
+                    {!area.retired_at && (
+                      <button className="tm-text-button" aria-label={`App availability for ${area.name}`}
+                        onClick={() => open({ kind: "intake", area })}>App availability</button>
+                    )}
+                    {area.can_delete && (
                       <button
                         className="tm-text-button danger"
                         aria-label={`Delete ${area.name}`}
@@ -173,8 +199,8 @@ export function AdministrativeAreas({
                       >
                         Delete
                       </button>
-                    ) : (
-                      area.parent_id && !area.retired_at && !activeChildren && (
+                    )}
+                    {area.parent_id && !area.retired_at && !activeChildren && (
                         <button
                           className="tm-text-button"
                           aria-label={`Retire ${area.name}`}
@@ -182,7 +208,12 @@ export function AdministrativeAreas({
                         >
                           Retire
                         </button>
-                      )
+                    )}
+                    {area.retired_at && (
+                      <button className="tm-text-button" aria-label={`Reactivate ${area.name}`}
+                        disabled={(paths.get(area.id) ?? []).some((ancestor) => ancestor.retired_at)}
+                        title={(paths.get(area.id) ?? []).some((ancestor) => ancestor.retired_at) ? "Reactivate the parent area first" : undefined}
+                        onClick={() => open({ kind: "reactivate", area })}>Reactivate</button>
                     )}
                   </div>
                 )}
@@ -213,7 +244,9 @@ export function AdministrativeAreas({
                   {action.kind === "add" && "Choose a name, type and parent for the new area."}
                   {action.kind === "edit" && selected?.name}
                   {action.kind === "delete" && `Permanently delete ${selected?.name}. Its area-management audit events will be kept.`}
-                  {action.kind === "retire" && `Retire ${selected?.name} to close it to new staff invitations, volunteer applications, support requests and case handovers. Existing work and response coverage stay active.`}
+                  {action.kind === "retire" && `Retire ${selected?.name} to close it to new intake, staff invitations, case handovers and emergency routing. Existing records are kept.`}
+                  {action.kind === "reactivate" && `Restore ${selected?.name} using its saved intake settings. Reactivate retired child areas individually.`}
+                  {action.kind === "intake" && `Choose how people can select ${selected?.name} in the app.`}
                 </DialogDescription>
               </DialogHeader>
               {error && <p className="tm-alert" role="alert">{error}</p>}
@@ -305,6 +338,39 @@ export function AdministrativeAreas({
                     </button>
                   </div>
                 </form>
+              ) : action.kind === "intake" && selected ? (
+                <form className="tm-form" onSubmit={(event) => {
+                  event.preventDefault();
+                  void save(() => supportRpc("vv2_configure_scope_intake", {
+                    p_scope: selected.id,
+                    p_revision: selected.revision,
+                    p_support: support,
+                    p_volunteer: volunteer,
+                    p_response_source: source.trim() || null,
+                  }), "App availability updated.");
+                }}>
+                  <label className="tm-check">
+                    <input type="checkbox" checked={support} disabled={busy} onChange={(event) => setSupport(event.target.checked)} />
+                    Accept new support requests
+                  </label>
+                  <label className="tm-check">
+                    <input type="checkbox" checked={volunteer} disabled={busy} onChange={(event) => setVolunteer(event.target.checked)} />
+                    Accept volunteer applications
+                  </label>
+                  {volunteer && !selected.response_region && (
+                    <>
+                      <label className="tm-field">
+                        <span>Official area website</span>
+                        <input type="url" required placeholder="https://" value={source} onChange={(event) => setSource(event.target.value)} maxLength={500} disabled={busy} />
+                      </label>
+                      <p>Set up reviewed boundaries in Emergency Desk to enable emergency routing for this area.</p>
+                    </>
+                  )}
+                  <div className="tm-actions">
+                    <button className="tm-button" disabled={busy}>Save app availability</button>
+                    <button type="button" className="tm-button tm-button-secondary" disabled={busy} onClick={() => setAction(null)}>Cancel</button>
+                  </div>
+                </form>
               ) : selected && (
                 <div className="tm-actions">
                   <button
@@ -318,13 +384,19 @@ export function AdministrativeAreas({
                     className="tm-button"
                     disabled={busy}
                     onClick={() => {
+                      if (action.kind === "reactivate") {
+                        void save(() => supportRpc("vv2_reactivate_scope", {
+                          p_scope: selected.id, p_revision: selected.revision,
+                        }), "Area reactivated.");
+                        return;
+                      }
                       const retire = action.kind === "retire";
                       void save(() => supportRpc("vv2_remove_scope", {
                         p_scope: selected.id, p_revision: selected.revision, p_retire: retire,
                       }), retire ? "Area retired." : "Area deleted.");
                     }}
                   >
-                    {action.kind === "retire" ? "Retire area" : "Delete area"}
+                    {action.kind === "reactivate" ? "Reactivate area" : action.kind === "retire" ? "Retire area" : "Delete area"}
                   </button>
                 </div>
               )}

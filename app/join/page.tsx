@@ -2,20 +2,26 @@
 import { BrandMark } from "@/components/brand-mark";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Copy, Check, ArrowRight, LockKeyhole } from "lucide-react";
+import { ArrowRight, Check, LockKeyhole } from "lucide-react";
 import { staffHomeForRole } from "@/lib/staff-routing";
 import { useWorkforceSession } from "@/hooks/useWorkforceSession";
 import { getSupabase, signOut } from "@/lib/supabase";
 import { supportRpc } from "@/lib/support";
-import { workforceLabel, type WorkforceContext } from "@/lib/workforce";
+import { type WorkforceContext, workforceLabel } from "@/lib/workforce";
 import { StaffMfa } from "@/components/staff-mfa";
 import { StaffRouteStatus } from "@/components/staff-entry";
+import {
+  StaffEnrollment,
+  useEnrollmentLink,
+} from "@/components/staff-enrollment";
 
 export default function JoinStaff() {
   const state = useWorkforceSession();
-  const [copied, setCopied] = useState(false);
-  if (state.loading || state.error)
+  const enrollment = useEnrollmentLink();
+  const [showCode, setShowCode] = useState(false);
+  if (!enrollment.volunteer && (state.loading || state.error)) {
     return <StaffRouteStatus error={state.error} retry={state.retry} />;
+  }
   return (
     <main className="join-page">
       <Link className="tm-brand join-brand" href="/">
@@ -27,77 +33,98 @@ export default function JoinStaff() {
         </div>
       </Link>
       <section className="join-card">
-        <span className="tm-eyebrow">YOUR INVITATION</span>
-        <h1>Join your local team.</h1>
-        <p>
-          Use the account your admin invited. A personal code gives you the
-          reviewed role and service area assigned to that account.
-        </p>
-        {!state.userId ? (
-          <>
-            <div className="join-steps">
-              <span>1. Sign in to your account</span>
-              <span>2. Verify your authenticator</span>
-              <span>3. Enter your invitation code</span>
-            </div>
-            <Link className="tm-button tm-full" href="/login?next=%2Fjoin">
-              Sign in with Google or phone <ArrowRight size={16} />
-            </Link>
-            <Link
-              className="tm-button secondary tm-full"
-              href="/admin/login?next=%2Fjoin"
-            >
-              Use staff email and password
-            </Link>
-          </>
-        ) : (
-          <>
-            <div className="join-account">
-              <strong>{state.accountLabel}</strong>
-              <small>Your account reference</small>
-              <code>{state.userId}</code>
-              <button
-                className="tm-text-button"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(state.userId!);
-                    setCopied(true);
-                  } catch {
-                    setCopied(false);
-                  }
-                }}
-              >
-                {copied ? <Check size={14} /> : <Copy size={14} />}{" "}
-                {copied ? "Reference copied" : "Copy reference"}
-              </button>
-              <button
-                className="tm-text-button"
-                onClick={() => void signOut().catch(() => state.retry())}
-              >
-                Use another account
-              </button>
-            </div>
-            <StaffMfa key={state.userId}>
-              <AcceptInvitation userId={state.userId} />
-            </StaffMfa>
-          </>
-        )}
-        <p className="join-note">
-          <LockKeyhole size={16} />
-          Codes are shared privately by the inviting admin. Ask them for your
-          code if you haven’t received it. No role is granted just by opening
-          this page.
-        </p>
+        {enrollment.volunteer
+          ? (
+            <>
+              <h1>Apply to volunteer</h1>
+              <p>
+                Open Victim Voice and complete Offer support. Your local team
+                will review your application before you can respond.
+              </p>
+              <a className="tm-button tm-full" href="victimvoice://responder">
+                Open the volunteer application <ArrowRight size={16} />
+              </a>
+              <p className="join-note">
+                In the installed app, you can also open Settings → Offer
+                support.
+              </p>
+            </>
+          )
+          : (
+            <>
+              <h1>Join your local team</h1>
+              <p>
+                Sign in with the verified email that received your invitation.
+                Submit your work profile, then return here after your review to
+                activate staff access.
+              </p>
+              {!state.userId
+                ? (
+                  <>
+                    <Link
+                      className="tm-button tm-full"
+                      href="/login?next=%2Fjoin"
+                    >
+                      Sign in or sign up with Google <ArrowRight size={16} />
+                    </Link>
+                    <Link
+                      className="tm-button secondary tm-full"
+                      href="/admin/login?next=%2Fjoin"
+                    >
+                      Use an existing staff email and password
+                    </Link>
+                  </>
+                )
+                : (
+                  <>
+                    <div className="join-account">
+                      <strong>{state.accountLabel}</strong>
+                      <button
+                        className="tm-text-button"
+                        onClick={() =>
+                          void signOut().catch(() => state.retry())}
+                      >
+                        Use another account
+                      </button>
+                    </div>
+                    <StaffEnrollment
+                      key={state.userId}
+                      token={enrollment.token}
+                      clearToken={enrollment.clearToken}
+                    />
+                    <details
+                      style={{ marginTop: 16 }}
+                      onToggle={(event) =>
+                        setShowCode(event.currentTarget.open)}
+                    >
+                      <summary>Enter an existing invitation code</summary>
+                      {showCode && (
+                        <StaffMfa key={state.userId}>
+                          <AcceptInvitation userId={state.userId} />
+                        </StaffMfa>
+                      )}
+                    </details>
+                  </>
+                )}
+              <p className="join-note">
+                <LockKeyhole size={16} />{" "}
+                Staff access requires a completed review and authenticator
+                verification.
+              </p>
+            </>
+          )}
       </section>
-      <p className="join-footer">
-        Want to volunteer? Apply in the Victim Voice app under Offer support.
-      </p>
-      {state.userId &&
+      {!enrollment.volunteer && (
+        <p className="join-footer">
+          Want to volunteer? Apply in the Victim Voice app under Offer support.
+        </p>
+      )}
+      {!enrollment.volunteer && state.userId &&
         staffHomeForRole(state.context?.role || "", state.responderRole) && (
-          <Link className="tm-text-button" href="/admin">
-            Open your staff workspace <ArrowRight size={14} />
-          </Link>
-        )}
+        <Link className="tm-text-button" href="/admin">
+          Open your staff workspace <ArrowRight size={14} />
+        </Link>
+      )}
     </main>
   );
 }
@@ -114,7 +141,7 @@ function AcceptInvitation({ userId }: { userId: string }) {
     document.addEventListener("visibilitychange", hide);
     return () => document.removeEventListener("visibilitychange", hide);
   }, []);
-  if (accepted)
+  if (accepted) {
     return (
       <section className="join-success" role="status">
         <span className="tm-section-icon">
@@ -147,6 +174,7 @@ function AcceptInvitation({ userId }: { userId: string }) {
         </button>
       </section>
     );
+  }
   return (
     <form
       method="post"
@@ -158,10 +186,11 @@ function AcceptInvitation({ userId }: { userId: string }) {
         setError("");
         try {
           const r = await getSupabase().auth.getSession();
-          if (r.data.session?.user.id !== userId)
+          if (r.data.session?.user.id !== userId) {
             throw Error(
               "Your account changed. Sign in with the account that was invited.",
             );
+          }
           await supportRpc("vv2_accept_staff", { p_token: code.trim() });
           setCode("");
           const context = await supportRpc<WorkforceContext>("vv2_context");

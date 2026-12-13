@@ -10,6 +10,7 @@ import { useApp } from "../state/AppState";
 import { accountClient } from "../lib/supabase";
 import { currentLocation } from "../lib/actions";
 import { registerResponderPush } from "../lib/push";
+import { AreaPicker } from "./AreaPicker";
 import { useIntakeAreas } from "../hooks/useIntakeAreas";
 import { useConversationSync } from "../hooks/useConversationSync";
 import type { SosRecord } from "../lib/sos-client";
@@ -67,7 +68,7 @@ function VolunteerEntry() {
     setError((e as Error).message);
   }, []);
   const refresh = useConversationSync(load, receive, failed);
-  const intake = useIntakeAreas(application ? null : session);
+  const intake = useIntakeAreas(application ? null : session, "volunteer");
   const chosenArea = intake.areas?.find((item) => item.id === area)?.id;
   if (
     application?.status === "approved" &&
@@ -177,22 +178,15 @@ function VolunteerEntry() {
             onChangeText={setName}
             maxLength={80}
           />
-          <T kind="label">Where can you help?</T>
-          {intake.error ? (
-            <Notice text="Service areas are temporarily unavailable." />
-          ) : !intake.areas ? (
-            <T>Loading service areas…</T>
-          ) : intake.areas.length === 0 && (
-            <T>Volunteer applications are currently closed.</T>
-          )}
-          {intake.areas?.map((r) => (
-            <Button
-              key={r.id}
-              title={(chosenArea === r.id ? "✓ " : "") + r.name}
-              tone={chosenArea === r.id ? "plum" : "outline"}
-              onPress={() => setArea(r.id)}
-            />
-          ))}
+          <AreaPicker
+            label="Where can you help?"
+            value={area}
+            onChange={setArea}
+            areas={intake.areas}
+            error={intake.error}
+            disabled={busy}
+            emptyText="Volunteer applications are currently closed."
+          />
           <Field
             label="Organisation (optional)"
             value={org}
@@ -327,7 +321,7 @@ function ResponderContent() {
   }
   return (
     <Page back title="Emergency responder" onRefresh={refresh}>
-      <Badge label="Bhopal · Tripura · Bhubaneswar" />
+      <Badge label="EMERGENCY RESPONDER" />
       <T kind="title">Offer support{"\n"}with care.</T>
       {!session ? (
         <>
@@ -412,8 +406,8 @@ function ResponderContent() {
             offers.map((o) => (
               <Row
                 key={o.id}
-                title={`Request ${o.id.slice(0, 8)}`}
-                subtitle={`${o.region_id} · ${o.status}`}
+                title={`${o.status === "resolved" ? "Resolved request" : "Request"} ${o.id.slice(0, 8)}`}
+                subtitle={o.region_id}
                 icon="activity"
                 onPress={() =>
                   router.push({ pathname: "/sos-case", params: { id: o.id } })

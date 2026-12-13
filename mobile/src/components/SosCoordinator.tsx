@@ -1,17 +1,26 @@
 import React, { useEffect, useRef } from "react";
 import { AppState } from "react-native";
-import { useApp } from "../state/AppState";
+import { useApp, uuid } from "../state/AppState";
 import { nativeSms } from "../lib/native-sms";
 import { accountClient } from "../lib/supabase";
 import { sosRequest } from "../lib/sos-client";
 import { sosText, canFallback, type NativeResult } from "../../../shared/sos";
+import { SosClosureWorker } from "./SosClosureWorker";
+import { needsSosClosureWork, recordSosClosure } from "../lib/sos-closure";
 export function SosCoordinator() {
   const { vault } = useApp();
-  return vault.sos?.status !== "active" && vault.sos?.closePending ? (
-    <Closing key={vault.sos.id} />
-  ) : vault.sos?.status === "active" ? (
-    <Running key={vault.sos.id} />
-  ) : null;
+  const current = vault.sos;
+  const closures = vault.sosClosures || [];
+  return (
+    <>
+      {current?.status === "active" && <Running key={current.id} />}
+      {current && current.status !== "active" && current.closePending &&
+        !closures.some(({ id }) => id === current.id) && <LegacyClosing key={current.id} />}
+      {closures.filter(needsSosClosureWork).map((closure) => (
+        <SosClosureWorker key={closure.id} closure={closure} />
+      ))}
+    </>
+  );
 }
 function Running() {
   const { vault, save, session } = useApp();
@@ -25,6 +34,8 @@ function Running() {
     let timer: ReturnType<typeof setTimeout>;
     let running = false;
     let failures = 0;
+    let checkedRemote = 0;
+    let remoteCheck: AbortController | undefined;
     const reported = new Map<string, string>();
     let cloudCreated = Boolean(event.cloudCreated);
     async function cycle() {
@@ -33,8 +44,28 @@ function Running() {
       try {
         if (AppState.currentState && AppState.currentState !== "active") return;
         const { event: e, save: write, session: actor } = latest.current;
-        if (e.status !== "active" || Date.now() - e.createdAt > 5 * 60000)
-          return;
+        const now = Date.now();
+        if (e.status !== "active" || now - e.createdAt > 30 * 60000) return;
+        if (cloudCreated && actor && now - checkedRemote >= 15000) {
+          checkedRemote = now;
+          const controller = new AbortController();
+          remoteCheck = controller;
+          const timeout = setTimeout(() => controller.abort(), 3000);
+          try {
+            const result = await accountClient(actor)
+              .rpc("vv_sos_read", { p_id: e.id })
+              .abortSignal(controller.signal);
+            const status = result.data?.status;
+            if (!stopped && (status === "resolved" || status === "cancelled")) {
+              await write((v) => recordSosClosure(v, e.id, status, true, Date.now(), uuid));
+              return;
+            }
+          } finally {
+            clearTimeout(timeout);
+            remoteCheck = undefined;
+          }
+        }
+        if (stopped || now - e.createdAt > 5 * 60000) return;
         for (const c of e.contacts) {
           if (stopped) return;
           let result: NativeResult;
@@ -58,6 +89,7 @@ function Running() {
               } catch {}
             }
             const known = await nativeSms.getAttemptAsync(c.attemptId);
+            if (stopped) return;
             result =
               known.status === "missing"
                 ? await nativeSms.sendAsync(
@@ -118,6 +150,15 @@ function Running() {
         }
         if (wantsCloud && actor) {
           if (!cloudCreated) {
+            if (e.cloudRequested !== true) {
+              await write((v) => ({
+                ...v,
+                sos: v.sos?.id === e.id && v.sos.status === "active"
+                  ? { ...v.sos, cloudRequested: true }
+                  : v.sos,
+              }));
+            }
+            if (stopped) return;
             const capability = await sosRequest(actor, {
               action: "start",
               id: e.id,
@@ -215,6 +256,7 @@ function Running() {
     void cycle();
     return () => {
       stopped = true;
+      remoteCheck?.abort();
       clearTimeout(timer);
       sub.remove();
       if (nativeSms) void nativeSms.clearRelayAsync(ids);
@@ -225,7 +267,7 @@ function Running() {
   return null;
 }
 
-function Closing() {
+function LegacyClosing() {
   const { vault, save, session } = useApp();
   const event = vault.sos!;
   useEffect(() => {
@@ -234,10 +276,15 @@ function Closing() {
     const close = async () => {
       if (stopped || !session) return;
       try {
-        const r = await accountClient(session).rpc("vv_sos_close", {
-          p_id: event.id,
-          p_status: event.status,
+        const client = accountClient(session);
+        const args = { p_id: event.id, p_status: event.status };
+        const result = await client.rpc("vv_sos_close_from_device", {
+          ...args,
+          p_notify: false,
         });
+        const r = result.error?.code === "PGRST202"
+          ? await client.rpc("vv_sos_close", args)
+          : result;
         if (r.error) throw r.error;
         if (!stopped)
           await save((v) => ({

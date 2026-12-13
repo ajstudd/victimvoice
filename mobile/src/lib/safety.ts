@@ -64,8 +64,7 @@ export class ShakeDetector {
     if (at - this.lastPeak < 160) return false;
     this.lastPeak = at;
     this.peaks.push(at);
-    if (this.peaks.length < 3 || at - this.peaks[0] < 450 ||
-        at - this.lastTrigger < 10000) return false;
+    if (this.peaks.length < 3 || at - this.lastTrigger < 10000) return false;
     this.peaks = [];
     this.lastTrigger = at;
     return true;

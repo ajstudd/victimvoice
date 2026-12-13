@@ -19,7 +19,8 @@ import {
   advanceCheckIn,
   motionDecision,
 } from "../lib/safety";
-import { createSos, hasActiveSos } from "../lib/create-sos";
+import { availableSosDelivery, createSos, hasActiveSos } from "../lib/create-sos";
+import { sosCapabilities } from "../lib/sos-client";
 import { Button, T, Row, Notice, colors } from "./ui";
 export function MotionSafety() {
   const { session } = useApp();
@@ -35,20 +36,53 @@ function Monitor() {
   const [now, setNow] = useState(() => Date.now());
   const [error, setError] = useState("");
   const [sensorState, setSensorState] = useState("starting");
+  const [backupAvailable, setBackupAvailable] = useState(false);
   const lastSample = useRef(0);
   const pending = useRef<number | null>(null),
     cooldown = useRef(0),
     sending = useRef(false);
   const enabled = vault.motionAlertsEnabled !== false;
-  const cap = nativeSms?.capabilities();
-  const deliverable = Boolean(
-    (cap?.permission && cap.defaultSim) ||
-    (session && vault.sosPreferences?.relay),
+  const backupSelected = Boolean(session && vault.sosPreferences?.relay);
+  const deliverable = !!availableSosDelivery(
+    nativeSms?.capabilities() ?? null,
+    backupSelected,
+    !!session,
+    backupAvailable,
   );
   const setup = Boolean(
     vault.contacts.length && vault.sosPreferences?.alias.trim(),
   );
   const active = hasActiveSos(vault.sos, now);
+  useEffect(() => {
+    if (!backupSelected) return;
+    let request: AbortController | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function check(state: string | null) {
+      clearTimeout(timer);
+      request?.abort();
+      request = undefined;
+      setBackupAvailable(false);
+      if (state !== "active") return;
+      const current = new AbortController();
+      request = current;
+      timer = setTimeout(() => current.abort(), 8000);
+      void sosCapabilities(current.signal).then((availability) => {
+        if (request === current && !current.signal.aborted) {
+          setBackupAvailable(availability.relay);
+        }
+      }).catch(() => {}).finally(() => {
+        if (request === current) clearTimeout(timer);
+      });
+    }
+    const listener = AppState.addEventListener("change", check);
+    check(AppState.currentState ?? null);
+    return () => {
+      clearTimeout(timer);
+      request?.abort();
+      request = undefined;
+      listener.remove();
+    };
+  }, [backupSelected]);
   useEffect(() => {
     const tick = () => {
       if (AppState.currentState === "active") setNow(Date.now());
@@ -116,7 +150,8 @@ function Monitor() {
         }
         const shake = new ShakeDetector(),
           drop = new DropDetector();
-        Accelerometer.setUpdateInterval(20);
+        // Leave room for Expo's Android throttling between native samples.
+        Accelerometer.setUpdateInterval(16);
         subscription?.remove();
         setSensorState("listening");
         subscription = Accelerometer.addListener(({ x, y, z, timestamp }) => {
@@ -128,12 +163,13 @@ function Monitor() {
             Date.now() < cooldown.current
           )
             return;
-          if (![x, y, z].every(Number.isFinite)) return;
-          lastSample.current = Date.now();
-          const time = Date.now(),
-            g = magnitude(x, y, z);
-          const sampledAt = Number.isFinite(timestamp) && timestamp >= 0
-            ? timestamp * 1000 : performance.now();
+          // Native sample times and JS receipt times have different origins.
+          if (![x, y, z, timestamp].every(Number.isFinite) || timestamp < 0)
+            return;
+          const time = Date.now();
+          lastSample.current = time;
+          const g = magnitude(x, y, z);
+          const sampledAt = timestamp * 1000;
           const shaken = shake.sample(g, sampledAt),
             dropped = drop.sample(g, sampledAt);
           if (shaken || dropped) {
@@ -289,8 +325,8 @@ function Monitor() {
             />
           )}
           <T kind="caption">
-            This check-in stops if you close or lock the app. You can turn it
-            off in Settings.
+            This countdown cancels if you leave the app, lock your phone, or
+            your phone shuts down before the alert starts.
           </T>
         </View>
       </View>

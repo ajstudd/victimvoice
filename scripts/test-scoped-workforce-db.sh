@@ -28,7 +28,7 @@ create function auth.jwt() returns jsonb language sql stable as $$select coalesc
 grant usage on schema auth to anon,authenticated,service_role;
 grant execute on all functions in schema auth to anon,authenticated,service_role;
 SQL
-for file in schema.sql mobile-schema.sql tests/storage-bootstrap.sql support-workspace.sql journey-sharing.sql sos.sql safety-governance.sql responder-contact-privacy.sql scoped-workforce.sql scoped-workforce.sql tests/scoped-workforce-access.sql; do
+for file in schema.sql mobile-schema.sql tests/storage-bootstrap.sql support-workspace.sql journey-sharing.sql sos.sql safety-governance.sql responder-contact-privacy.sql scoped-workforce.sql scoped-workforce.sql sos-resolution.sql sos-resolution.sql tests/scoped-workforce-access.sql tests/staff-enrollment.sql tests/sos-resolution.sql tests/administrative-area-lifecycle.sql; do
  docker cp "$project_dir/supabase/$file" "$test_container:/tmp/input.sql" >/dev/null
  docker exec "$test_container" psql -U postgres -v ON_ERROR_STOP=1 -f /tmp/input.sql
 done

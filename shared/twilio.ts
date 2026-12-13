@@ -5,7 +5,7 @@ export type TwilioSend = {
   from?: string;
   to: string;
   body: string;
-  callback: string;
+  callback?: string;
 };
 export async function sendTwilio(
   input: TwilioSend,
@@ -18,8 +18,8 @@ export async function sendTwilio(
   const form = new URLSearchParams({
     To: input.to,
     Body: input.body,
-    StatusCallback: input.callback,
   });
+  if (input.callback) form.set("StatusCallback", input.callback);
   if (input.messagingServiceSid)
     form.set("MessagingServiceSid", input.messagingServiceSid);
   else if (input.from) form.set("From", input.from);
@@ -85,7 +85,22 @@ export async function validTwilioSignature(
     mismatch |= signature.charCodeAt(i) ^ (supplied.charCodeAt(i) || 0);
   return mismatch === 0;
 }
-export function responderPushPayload(to: string, eventId: string) {
+export function responderPushPayload(
+  to: string,
+  eventId: string,
+  resolution = false,
+) {
+  if (resolution) {
+    return {
+      to,
+      title: "Victim Voice",
+      body: `A safety request you were notified about was resolved. Ref ${eventId.slice(0, 8)}.`,
+      sound: "default",
+      channelId: "safety-requests",
+      ttl: 300,
+      priority: "normal",
+    };
+  }
   return {
     to,
     title: "Victim Voice",

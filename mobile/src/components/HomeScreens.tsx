@@ -125,10 +125,12 @@ export function Home() {
           <T kind="heading">{vault.journey.destination || "Your journey"}</T>
           <T>
             {vault.journey.deadline > now
-              ? `${Math.ceil((vault.journey.deadline - now) / 60000)} min until your local check-in`
+              ? `${Math.ceil((vault.journey.deadline - now) / 60000)} min until your check-in`
               : "Ready to check in with yourself?"}
           </T>
-          <T kind="caption">Open check-in → · No automatic contact alerts</T>
+          <T kind="caption">
+            {vault.journey.alert ? "Open check-in → · View contact text status" : "Open check-in → · No automatic contact alerts"}
+          </T>
         </Pressable>
       )}
       <View style={[s.row, { alignItems: "stretch" }]}>
@@ -535,14 +537,15 @@ function CircleContent() {
     </Page>
   );
 }
-export function ContactForm({ id }: { id?: string }) {
+type ContactFormProps = { id?: string; returnTo?: "/help" | "/sos-setup" };
+export function ContactForm(props: ContactFormProps) {
   return (
     <PrivateGate>
-      <ContactContent id={id} />
+      <ContactContent {...props} />
     </PrivateGate>
   );
 }
-function ContactContent({ id }: { id?: string }) {
+function ContactContent({ id, returnTo }: ContactFormProps) {
   const { vault, save, session } = useApp();
   const current = vault.contacts.find((c) => c.id === id);
   const [name, setName] = useState(current?.name || "");
@@ -553,6 +556,10 @@ function ContactContent({ id }: { id?: string }) {
   );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  function finish() {
+    if (returnTo) router.dismissTo(returnTo);
+    else router.replace("/circle");
+  }
   async function submit() {
     if (busy) return;
     setError("");
@@ -582,7 +589,7 @@ function ContactContent({ id }: { id?: string }) {
         contacts.push(contact);
         return { ...v, contacts };
       });
-      router.replace("/circle");
+      finish();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -600,7 +607,7 @@ function ContactContent({ id }: { id?: string }) {
             ? [...new Set([...(v.removedContactIds || []), id])]
             : v.removedContactIds,
       }));
-      router.replace("/circle");
+      finish();
     } catch (e) {
       setError((e as Error).message);
     } finally {

@@ -3,3 +3,6 @@ project_id = "victim-voice"
 verify_jwt = false
 [functions.sos-callback]
 verify_jwt = false
+[functions.staff-invitations]
+# The handler verifies the signed-in user through Supabase Auth before issuing mail.
+verify_jwt = false

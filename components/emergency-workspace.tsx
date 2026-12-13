@@ -33,7 +33,7 @@ import { IncidentChat } from "./incident-chat";
 import { PurposeAccess } from "./purpose-access";
 import { workforceLabel, type WorkforceContext } from "@/lib/workforce";
 import { useConversationSync } from "@/hooks/useConversationSync";
-import { PILOT_REGIONS } from "@/shared/sos";
+import type { AreaOption } from "@/shared/area-search";
 type Incident = {
   id: string;
   created_at: string;
@@ -97,7 +97,7 @@ type RecordView = Incident & {
   offers: number;
 };
 type Coverage = { regions: Area[]; agencies: Area[] };
-type Capabilities = { push: boolean; relay: boolean } | null;
+type Capabilities = { push: boolean; relay: boolean; regions?: AreaOption[] } | null;
 type DeskAlert = { id: string; region_id: string };
 type Payload = {
   alerts: DeskAlert[];
@@ -113,8 +113,8 @@ type Payload = {
   checkedAt: number;
 };
 type Mutate = (name: string, args: Record<string, unknown>) => Promise<unknown>;
-const areaName = (s: string | null) =>
-  PILOT_REGIONS.find((r) => r.id === s)?.name || s || "Area unavailable";
+const areaName = (id: string | null, areas: AreaOption[]) =>
+  areas.find((area) => area.id === id)?.name ?? "Area unavailable";
 const time = (s: string) =>
   new Date(s).toLocaleTimeString("en-IN", {
     hour: "2-digit",
@@ -224,6 +224,7 @@ function Session({
     [cap, setCap] = useState<Capabilities>(null),
     [checkedAt, setCheckedAt] = useState(() => Date.now());
   const mutation = useRef(false);
+  const activeRequests = useRef<Set<string> | null>(null);
   useEffect(() => {
     const conceal = () => {
       setHidden(true);
@@ -313,7 +314,7 @@ function Session({
               typeof value.push === "boolean" &&
               typeof value.relay === "boolean"
             )
-              cap = { push: value.push, relay: value.relay };
+              cap = { push: value.push, relay: value.relay, regions: Array.isArray(value.regions) ? value.regions : [] };
           }
         } catch {
           if (signal.aborted) throw Error("Request cancelled");
@@ -339,7 +340,14 @@ function Session({
     setRole(r.role);
     setAlerts(r.alerts);
     setHelperAlerts(r.helperAlerts);
-
+    const prior = activeRequests.current;
+    const resolved = r.rows.filter((row) => row.status === "resolved" && prior?.has(row.id));
+    if (resolved.length) {
+      setNotice(resolved.length === 1
+        ? `Safety request ${resolved[0].id.slice(0, 8)} was resolved.`
+        : `${resolved.length} safety requests were resolved.`);
+    }
+    activeRequests.current = new Set(r.rows.filter((row) => row.status === "active").map((row) => row.id));
     setIncidents(r.rows);
     setTeam(r.members);
     setAreas(r.map);
@@ -364,6 +372,7 @@ function Session({
     setError((e as Error).message);
   }, []);
   const changed = useCallback(() => {
+    activeRequests.current = null;
     setRecord(null);
     setIncidents([]);
     setDispatch([]);
@@ -388,7 +397,7 @@ function Session({
       if (r.error) throw r.error;
       setNotice(
         name === "vv_sos_close"
-          ? "Request marked resolved."
+          ? "Request marked resolved. Check the incident list for its updated status."
           : name === "vv_dispatch_responder"
             ? args.p_allow
               ? "Location access assigned. This does not confirm arrival."
@@ -413,11 +422,14 @@ function Session({
     setNotice("");
     setSelected(id);
   }
+  const areaOptions = Array.from(new globalThis.Map<string, AreaOption>(
+    [...(cap?.regions ?? []), ...areas.regions].map((area) => [area.id, area]),
+  ).values());
   const visible = incidents.filter(
     (i) =>
       (regionFilter === "all" || i.region_id === regionFilter) &&
       (statusFilter === "all" || i.status === statusFilter) &&
-      `${i.id} ${areaName(i.region_id)}`
+      `${i.id} ${areaName(i.region_id, areaOptions)}`
         .toLowerCase()
         .includes(query.toLowerCase()),
   );
@@ -472,7 +484,7 @@ function Session({
             {helperAlerts.map((a) => (
               <p key={"helper" + a.id}>
                 <button className="tm-text-button" onClick={() => choose(a.id)}>
-                  Helper reported an unsafe assignment · {areaName(a.region_id)}{" "}
+                  Helper reported an unsafe assignment · {areaName(a.region_id, areaOptions)}{" "}
                   · #{a.id.slice(0, 8)}
                 </button>
               </p>
@@ -481,7 +493,7 @@ function Session({
               <p key={a.id}>
                 <button className="tm-text-button" onClick={() => choose(a.id)}>
                   No eligible responder currently dispatched ·{" "}
-                  {areaName(a.region_id)} · #{a.id.slice(0, 8)}
+                  {areaName(a.region_id, areaOptions)} · #{a.id.slice(0, 8)}
                 </button>
               </p>
             ))}
@@ -676,7 +688,7 @@ function Session({
                           }}
                         >
                           <option value="all">All areas</option>
-                          {PILOT_REGIONS.map((r) => (
+                          {areaOptions.map((r) => (
                             <option key={r.id} value={r.id}>
                               {r.name}
                             </option>
@@ -710,7 +722,7 @@ function Session({
                           onClick={() => choose(i.id)}
                         >
                           <span className="ed-request-top">
-                            <strong>{areaName(i.region_id)}</strong>
+                            <strong>{areaName(i.region_id, areaOptions)}</strong>
                             <span
                               className={`tm-status ${i.status === "active" ? "pending" : "approved"}`}
                             >
@@ -766,6 +778,7 @@ function Session({
                     <RequestDetails
                       key={record.id}
                       record={record}
+                      area={areaName(record.region_id, areaOptions)}
                       role={role || ""}
                       responders={dispatch}
                       busy={busy}
@@ -812,6 +825,7 @@ function Session({
                       <ResponderRow
                         key={t.user_id}
                         person={t}
+                        area={areaName(t.region_id, areaOptions)}
                         review={reviews.find((w) => w.user_id === t.user_id)}
                         agencies={areas.agencies}
                         checkedAt={checkedAt}
@@ -857,6 +871,7 @@ function Session({
 }
 function RequestDetails({
   record: r,
+  area,
   role,
   responders,
   busy,
@@ -864,6 +879,7 @@ function RequestDetails({
   run,
 }: {
   record: RecordView;
+  area: string;
   role: string;
   responders: DispatchMember[];
   busy: boolean;
@@ -879,7 +895,7 @@ function RequestDetails({
           <span className="tm-eyebrow">REQUEST {r.id.slice(0, 8)}</span>
           <h2>{r.alias || "Safety request"}</h2>
           <p>
-            {areaName(r.region_id)} ·{" "}
+            {area} ·{" "}
             {new Date(r.created_at).toLocaleDateString("en-IN")} at{" "}
             {time(r.created_at)}
           </p>
@@ -1088,8 +1104,8 @@ function RequestDetails({
                   <div className="ed-confirm">
                     <strong>Mark this request as resolved?</strong>
                     <p>
-                      Pending dispatch stops. Confirm the situation has been
-                      addressed before closing.
+                      Pending dispatch stops. People already alerted can receive
+                      a resolution update. Confirm the situation has been addressed.
                     </p>
                     <div className="tm-actions">
                       <button
@@ -1155,9 +1171,11 @@ function RequestDetails({
 }
 function ResponderRow({
   person: p,
+  area,
   checkedAt,
 }: {
   person: Team;
+  area: string;
   review?: Review;
   agencies: Area[];
   checkedAt: number;
@@ -1170,7 +1188,7 @@ function ResponderRow({
       <div>
         <h3>{p.display_name}</h3>
         <p>
-          {areaName(p.region_id)} · {p.kind}
+          {area} · {p.kind}
         </p>
         <small>
           {p.approved ? "Field approval recorded" : "Not field approved"} ·{" "}
@@ -1193,10 +1211,12 @@ function CoverageWorkspace({
   busy: boolean;
   run: Mutate;
 }) {
-  const [region, setRegion] = useState("bhopal"),
+  const [regionId, setRegion] = useState(""),
     [edit, setEdit] = useState(false);
-  const selected = areas.regions.find((a) => a.id === region),
-    agencies = areas.agencies.filter((a) => a.region_id === region);
+  const selected = areas.regions.find((a) => a.id === regionId) ?? areas.regions[0];
+  if (!selected) return <Empty title="No response areas" text="Configure an area in Team & access to review its coverage here." />;
+  const region = selected.id;
+  const agencies = areas.agencies.filter((a) => a.region_id === region);
   return (
     <>
       <div className="ed-role-note">
@@ -1263,7 +1283,7 @@ function CoverageWorkspace({
           <div className="tm-panel-heading">
             <div>
               <span className="tm-eyebrow">BOUNDARY REVIEW</span>
-              <h2>{areaName(region)}</h2>
+              <h2>{selected.name}</h2>
               <p>{selected?.scope}</p>
             </div>
             <button

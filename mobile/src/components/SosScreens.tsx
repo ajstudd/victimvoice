@@ -2,20 +2,22 @@ import { PrivateGate } from "./PrivateGate";
 import { IncidentChat } from "./IncidentChat";
 import { CaseTeam } from "./CaseTeam";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { View, Switch, Platform, Linking, AppState } from "react-native";
+import { View, Switch, Platform, Linking } from "react-native";
 import { router } from "expo-router";
 import { Page, T, Button, Row, Field, Notice, Badge, colors, s } from "./ui";
-import { useApp } from "../state/AppState";
+import { useApp, uuid } from "../state/AppState";
+import { recordSosClosure } from "../lib/sos-closure";
 import { smsAccess, type SmsAccess } from "../lib/sms-permission";
-import { nativeSms, allowSms } from "../lib/native-sms";
+import { allowSms } from "../lib/native-sms";
+import { normalizePhone } from "../lib/safety";
+import { useSosAvailability } from "../hooks/useSosAvailability";
 import {
   defaultSosPreferences,
-  sosCapabilities,
   type SosRecord,
 } from "../lib/sos-client";
 import { accountClient } from "../lib/supabase";
 import { useConversationSync } from "../hooks/useConversationSync";
-import { PILOT_REGIONS } from "../../../shared/sos";
+import { AreaPicker } from "./AreaPicker";
 import { confirmAction } from "../lib/confirm";
 export function SosSetup() {
   return (
@@ -26,86 +28,107 @@ export function SosSetup() {
 }
 function SosSetupContent() {
   const { vault, save, session } = useApp();
-  const initial = vault.sosPreferences || defaultSosPreferences;
-  const [preferences, setPreferences] = useState(initial);
-  const [message, setMessage] = useState("");
+  const saved = vault.sosPreferences || defaultSosPreferences;
+  const [preferences, setPreferences] = useState(saved);
+  const [saveError, setSaveError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [cap, setCap] = useState(() => nativeSms?.capabilities());
+  const { sim, setSim, cloud, checking, refresh } = useSosAvailability();
   const [smsFeedback, setSmsFeedback] = useState<SmsAccess | null>(null);
   const [smsError, setSmsError] = useState("");
   const [requestingSms, setRequestingSms] = useState(false);
   const smsInFlight = useRef(false);
-  useEffect(() => {
-    const listener = AppState.addEventListener("change", (state) => {
-      if (state !== "active") return;
-      const current = nativeSms?.capabilities();
-      setCap(current);
-      setSmsFeedback((old) =>
-        current?.permission
-          ? smsAccess(current)
-          : old
-            ? smsAccess(
-                current || null,
-                old.state === "blocked" ? "never_ask_again" : undefined,
-              )
-            : null,
-      );
-    });
-    return () => listener.remove();
-  }, []);
+  const permission = sim?.permission ? smsAccess(sim) : smsFeedback ?? smsAccess(sim);
+  const dirty = Object.keys(saved).some((key) => {
+    const field = key as keyof typeof saved;
+    return preferences[field] !== saved[field];
+  });
+  const primary = vault.contacts.find((contact) => contact.primary) ?? vault.contacts[0];
 
-  const [cloud, setCloud] = useState<{ relay: boolean; push: boolean } | null>(
-    null,
-  );
-  async function check() {
+  async function savePreferences() {
+    if (busy) return;
     setBusy(true);
+    setSaveError("");
     try {
-      const current = nativeSms?.capabilities();
-      setCap(current);
-      setSmsFeedback(smsAccess(current || null));
-      setCloud(await sosCapabilities());
-      setMessage("Availability checked. No message was sent.");
+      const next = {
+        ...preferences,
+        alias: preferences.alias.trim(),
+        callback: preferences.callback.trim() ? normalizePhone(preferences.callback) : "",
+      };
+      await save((v) => ({ ...v, sosPreferences: next }));
+      setPreferences(next);
     } catch (e) {
-      setMessage((e as Error).message);
+      setSaveError((e as Error).message);
     } finally {
       setBusy(false);
     }
   }
+
   return (
-    <Page back title="Safety message setup">
-      <Badge label="Your safety message" />
-      <T kind="title">Set up your{"\n"}safety messages.</T>
-      <T>
-        After setup, the send action messages your selected contacts directly.
-        No share sheet opens.
-      </T>
-      <T>
-        Changes apply to the next alert. Close an active alert before changing
-        who receives it.
+    <Page
+      back
+      title="Safety message setup"
+      footer={
+        <View style={{ gap: 6 }}>
+          {saveError ? (
+            <Notice text={saveError} tone="error" />
+          ) : (
+            <T kind="caption">
+              {dirty ? "Unsaved changes" : saved.alias ? "Preferences saved on this device" : "Enter the name your contacts should see."}
+            </T>
+          )}
+          <Button
+            title="Save safety preferences"
+            disabled={!preferences.alias.trim() || !dirty}
+            busy={busy}
+            onPress={savePreferences}
+          />
+        </View>
+      }
+    >
+      <T kind="title">Safety messages</T>
+      <Row
+        title="Trusted contacts"
+        subtitle={primary ? `${primary.name} · ${vault.contacts.length} saved on this device` : "Add someone who should receive your texts."}
+        icon="users"
+        onPress={() =>
+          primary
+            ? router.push("/circle")
+            : router.push({ pathname: "/contact", params: { from: "sos-setup" } })
+        }
+      />
+      <T kind="caption">
+        {session
+          ? "Contacts and preferences are saved for this account on this phone."
+          : "Contacts and preferences are saved in guest mode on this phone."}
       </T>
       <Field
         label="Name shown in your alert"
         value={preferences.alias}
+        editable={!busy}
         maxLength={60}
         onChangeText={(alias) => setPreferences((p) => ({ ...p, alias }))}
       />
       <Field
         label="Your callback number (optional)"
-        hint="Backup messages come from a service number. Add your number if you want people to call you back."
+        hint="Add a number if you want recipients of backup texts to call you back."
         value={preferences.callback}
+        editable={!busy}
         keyboardType="phone-pad"
-        maxLength={18}
+        maxLength={24}
         onChangeText={(callback) => setPreferences((p) => ({ ...p, callback }))}
       />
       <Row
-        title="Phone SIM sending"
-        subtitle={smsAccess(cap || null).message}
+        title="Send from this phone"
+        subtitle={permission.message}
         icon="smartphone"
       />
+      <T kind="caption">
+        Direct texts need Android SMS permission and a default SMS SIM. Location is optional and is requested from Get help when you choose to include it.
+      </T>
       {Platform.OS === "android" && (
         <View style={{ gap: 12 }}>
           <Button
-            title={cap?.permission ? "Check SIM SMS access" : "Allow SIM SMS"}
+            title={sim?.permission ? "Check SIM SMS access" : "Allow SIM SMS"}
             tone="outline"
             busy={requestingSms}
             disabled={requestingSms}
@@ -116,12 +139,12 @@ function SosSetupContent() {
               setSmsError("");
               try {
                 const result = await allowSms();
-                setCap(result.capabilities || undefined);
+                setSim(result.capabilities);
                 setSmsFeedback(result);
               } catch (e) {
                 setSmsError(
                   (e as Error).message ||
-                    "Could not request SMS access. Open app settings → Permissions → SMS, or use Backup SMS.",
+                    "Could not request SMS access. Open app settings → Permissions → SMS.",
                 );
               } finally {
                 smsInFlight.current = false;
@@ -135,22 +158,8 @@ function SosSetupContent() {
               sent.
             </T>
           )}
-          {smsFeedback && (
-            <Notice
-              text={smsFeedback.message}
-              tone={
-                smsFeedback.state === "ready"
-                  ? "success"
-                  : smsFeedback.state === "choose_sim"
-                    ? "plain"
-                    : "error"
-              }
-            />
-          )}
           {Boolean(smsError) && <Notice text={smsError} tone="error" />}
-          {(smsFeedback?.openSettings ||
-            (!cap?.permission && Boolean(cap?.supported)) ||
-            Boolean(smsError)) && (
+          {(permission.openSettings || Boolean(smsError)) && (
             <Button
               title="Open app permission settings"
               tone="outline"
@@ -168,33 +177,60 @@ function SosSetupContent() {
       )}
       <Row
         title="Backup SMS"
-        subtitle="If your phone cannot send a text, try a backup message over the internet. Sign-in is required and messaging charges may apply."
+        subtitle={
+          checking
+            ? "Checking availability…"
+            : cloud?.relay
+              ? "Use the internet to send a backup text when your SIM cannot send. Sign-in is required."
+              : cloud
+                ? "Backup SMS is currently unavailable."
+                : "Could not check Backup SMS. Check your connection and try again."
+        }
         end={
           <Switch
             accessibilityLabel="Enable Backup SMS"
             value={preferences.relay}
+            disabled={busy || (!preferences.relay && (checking || !cloud?.relay))}
             onValueChange={(relay) => setPreferences((p) => ({ ...p, relay }))}
             trackColor={{ true: colors.jade }}
           />
         }
       />
-      <T kind="label">Your area</T>
-      {PILOT_REGIONS.map((r) => (
-        <Row
-          key={r.id}
-          title={r.name}
-          subtitle={r.scope}
-          icon={preferences.region === r.id ? "check-circle" : "circle"}
-          onPress={() => setPreferences((p) => ({ ...p, region: r.id }))}
-        />
-      ))}
+      {!session && cloud?.relay && (
+        <>
+          <T kind="caption">
+            Signing in opens a separate private space. Your guest contacts and preferences stay in guest mode on this phone.
+          </T>
+          <Button title="Sign in for Backup SMS" tone="outline" onPress={() => router.push("/login")} />
+        </>
+      )}
+      <Button
+        title="Check message availability"
+        icon="refresh-cw"
+        tone="outline"
+        busy={checking}
+        onPress={refresh}
+      />
+      <AreaPicker
+        label="Area for responder routing"
+        hint="Optional. Emergency routing uses reviewed coverage and a recent location."
+        value={preferences.region}
+        onChange={(region) => setPreferences((p) => ({ ...p, region }))}
+        areas={cloud?.regions?.map((area) => ({ ...area, detail: area.detail || area.scope })) ?? null}
+        error={!checking && !cloud?.regions}
+        disabled={busy}
+        noneLabel="No preferred area"
+      />
       <Row
         title="Nearby emergency volunteers"
-        subtitle="Only approved responders who are available in your area can receive a request. Your precise location is shared only after an area coordinator assigns them."
+        subtitle={cloud?.push
+          ? "Approved, on-duty volunteers can receive a request in an enabled area."
+          : "Volunteer notifications are currently unavailable."}
         end={
           <Switch
             accessibilityLabel="Allow nearby responder offers"
             value={preferences.volunteers}
+            disabled={busy || (!preferences.volunteers && (checking || !cloud?.push))}
             onValueChange={(volunteers) =>
               setPreferences((p) => ({ ...p, volunteers }))
             }
@@ -204,11 +240,14 @@ function SosSetupContent() {
       />
       <Row
         title="Police routing"
-        subtitle="Police alerts are available only where a police team has joined Victim Voice. You can always call 112 yourself."
+        subtitle={cloud?.push
+          ? "Available in areas with a verified police receiving team. You can always call 112."
+          : "Automatic police routing is currently unavailable. You can always call 112."}
         end={
           <Switch
             accessibilityLabel="Allow verified police routing"
             value={preferences.police}
+            disabled={busy || (!preferences.police && (checking || !cloud?.push))}
             onValueChange={(police) =>
               setPreferences((p) => ({ ...p, police }))
             }
@@ -216,61 +255,11 @@ function SosSetupContent() {
           />
         }
       />
-      <Notice text="Your alert shares your chosen name, selected contacts and any location you include. Backup SMS uses a messaging service to reach your contacts. Private notes and support files stay separate. Saving a contact does not send a message." />
-      {!session && (
-        <Button
-          title="Sign in for backup messages"
-          tone="outline"
-          onPress={() => router.push("/login")}
-        />
-      )}
       <Button
-        title="Save safety preferences"
-        disabled={!preferences.alias.trim() || busy}
-        busy={busy}
-        onPress={async () => {
-          setBusy(true);
-          try {
-            if (
-              preferences.callback &&
-              !/^\+[1-9]\d{7,14}$/.test(preferences.callback)
-            )
-              throw Error(
-                "Use an international callback number, for example +91…",
-              );
-            await save((v) => ({
-              ...v,
-              sosPreferences: {
-                ...preferences,
-                alias: preferences.alias.trim(),
-              },
-            }));
-            setMessage("Preferences saved. No contacts were notified.");
-          } catch (e) {
-            setMessage((e as Error).message);
-          } finally {
-            setBusy(false);
-          }
-        }}
-      />
-      <Button
-        title="Check message availability"
-        icon="refresh-cw"
+        title="Back to Get help"
         tone="outline"
-        busy={busy}
-        onPress={check}
+        onPress={() => router.dismissTo("/help")}
       />
-      {cloud && (
-        <Notice
-          text={`Backup messages: ${cloud.relay ? "available" : "unavailable"}. Nearby responder notifications: ${cloud.push ? "available" : "unavailable"}. Nearby help is available only where a response team is operating.`}
-        />
-      )}
-      <Button
-        title="Back to help"
-        tone="coral"
-        onPress={() => router.replace("/help")}
-      />
-      {Boolean(message) && <Notice text={message} />}
     </Page>
   );
 }
@@ -285,14 +274,34 @@ export function ActiveSos() {
   const [message, setMessage] = useState("");
   const [cloud, setCloud] = useState<SosRecord | null>(null);
   const id = event?.id;
+  const closing = useRef(false);
+  const closure = vault.sosClosures?.find((entry) => entry.id === id);
+
+  const close = useCallback(async (status: "cancelled" | "resolved") => {
+    if (!id || closing.current) return;
+    closing.current = true;
+    setMessage("");
+    try {
+      await save((v) => recordSosClosure(v, id, status, Boolean(session), Date.now(), uuid));
+    } catch (error) {
+      setMessage((error as Error).message || "Could not close the request on this phone.");
+    } finally {
+      closing.current = false;
+    }
+  }, [id, save, session]);
+
   const load = useCallback(
     async (signal: AbortSignal) => {
       if (!id || !session || !event?.cloudCreated) return null;
-      const r = await accountClient(session)
-        .rpc("vv_sos_read", { p_id: id })
-        .abortSignal(signal);
+      const client = accountClient(session);
+      const r = await client.rpc("vv_sos_read", { p_id: id }).abortSignal(signal);
       if (r.error) throw r.error;
-      return r.data as SosRecord;
+      const record = r.data as SosRecord;
+      if (record.status === "resolved") {
+        const updates = await client.rpc("vv_sos_resolution_updates", { p_id: id }).abortSignal(signal);
+        if (!updates.error) record.resolution_updates = updates.data;
+      }
+      return record;
     },
     [id, session, event?.cloudCreated],
   );
@@ -302,58 +311,18 @@ export function ActiveSos() {
     [],
   );
   const refresh = useConversationSync(load, receive, failed);
-  async function close(status: "cancelled" | "resolved") {
-    if (!event) return;
-    try {
-      await save((v) => ({
-        ...v,
-        sos:
-          v.sos?.id === event.id
-            ? {
-                ...v.sos,
-                status,
-                closePending: Boolean(
-                  session &&
-                  (v.sos.cloudCreated ||
-                    v.sos.preferences.relay ||
-                    v.sos.preferences.volunteers ||
-                    v.sos.preferences.police),
-                ),
-              }
-            : v.sos,
-      }));
-      if (session && event.cloudCreated) {
-        const r = await accountClient(session).rpc("vv_sos_close", {
-          p_id: event.id,
-          p_status: status,
-        });
-        if (r.error) throw r.error;
-        await save((v) => ({
-          ...v,
-          sos:
-            v.sos?.id === event.id ? { ...v.sos, closePending: false } : v.sos,
-        }));
-      }
-      setMessage(
-        "Closed locally and, where connected, on the server. Messages already sent cannot be recalled.",
-      );
-    } catch (e) {
-      setMessage(
-        "Closed on this device. Server cancellation could not be confirmed: " +
-          (e as Error).message,
-      );
-    }
-  }
   return (
     <Page back title="Safety request" onRefresh={refresh}>
       <Badge
         label={
           event?.status === "active"
             ? "Safety request active"
-            : "Safety request"
+            : event?.status === "resolved"
+              ? "Safety request resolved"
+              : event?.status === "cancelled" ? "Safety request cancelled" : "Safety request"
         }
       />
-      <T kind="title">See what{"\n"}has happened.</T>
+      <T kind="title">{event?.status === "resolved" ? "Request resolved" : "Safety request status"}</T>
       {!event ? (
         <>
           <T>No safety request is active.</T>
@@ -367,6 +336,10 @@ export function ActiveSos() {
           </T>
           {event.contacts.map((c) => {
             const remote = cloud?.recipients?.find((r) => r.id === c.id);
+            const update = closure?.contacts.find((entry) => entry.id === c.id);
+            const backupUpdate = cloud?.resolution_updates?.find((entry) =>
+              entry.channel === "sms" && entry.contact_id === c.id,
+            );
             return (
               <View key={c.id} style={s.panel}>
                 <T kind="label">{c.name}</T>
@@ -375,6 +348,12 @@ export function ActiveSos() {
                   <T>
                     Backup SMS: {remote.state.slice(6).replaceAll("_", " ")}
                   </T>
+                )}
+                {update && update.update !== "skipped" && (update.reached || update.update !== "ready") && (
+                  <T>Resolution text · {update.update === "ready" ? "waiting to send" : update.update}</T>
+                )}
+                {backupUpdate && (
+                  <T>Resolution text · {backupUpdate.status === "accepted" ? "sent to provider" : backupUpdate.status}</T>
                 )}
               </View>
             );
@@ -403,10 +382,25 @@ export function ActiveSos() {
             <IncidentChat key={event.id} eventId={event.id} owner />
           )}
           {event.closePending && (
-            <Notice text="Closed on this device. Server cancellation is queued and has not yet been confirmed." />
+            <Notice text="Closed on this phone. We’ll retry the server update when the app can reconnect." />
           )}
-          {event.cloudError && <Notice text={event.cloudError} tone="error" />}
-          {now - event.createdAt > 300000 && (
+          {closure?.server === "confirmed" && !event.closePending && (
+            <Notice text="The server confirmed the request is closed." />
+          )}
+          {closure?.server === "expired" && (
+            <Notice text="The server update could not be confirmed before it expired." />
+          )}
+          {event.status === "resolved" && !event.closePending && closure?.server === "device" && (
+            <Notice text="Resolved on this phone. Resolution texts use your SIM." />
+          )}
+          {event.status === "resolved" && Boolean(cloud?.resolution_updates?.some((entry) => entry.channel === "push")) && (
+            <T kind="caption">
+              Responder updates · {cloud?.resolution_updates?.filter((entry) => entry.channel === "push" && entry.status === "accepted").length ?? 0}
+              {" "}sent to provider · {cloud?.resolution_updates?.filter((entry) => entry.channel === "push").length ?? 0} total
+            </T>
+          )}
+          {event.status === "active" && event.cloudError && <Notice text={event.cloudError} tone="error" />}
+          {event.status === "active" && now - event.createdAt > 300000 && (
             <Notice text="The five-minute dispatch window has expired. No new automatic messages will be started for this request." />
           )}
           <Button
@@ -424,7 +418,13 @@ export function ActiveSos() {
               <Button
                 title="I'm safe · Resolve request"
                 icon="check-circle"
-                onPress={() => close("resolved")}
+                onPress={() =>
+                  confirmAction(
+                    "Resolve this safety request?",
+                    "This stops pending dispatch and sends a resolution update to contacts and responders who were alerted.",
+                    () => void close("resolved"),
+                  )
+                }
               />
               <Button
                 title="Cancel this request"

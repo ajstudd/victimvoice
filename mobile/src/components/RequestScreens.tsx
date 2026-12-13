@@ -7,6 +7,7 @@ import { supabase, cloudError, accountClient } from "../lib/supabase";
 import { PrivateGate } from "./PrivateGate";
 import { useConversationSync } from "../hooks/useConversationSync";
 import { insertSupportRequest } from "../lib/cloud-writes";
+import { AreaPicker } from "./AreaPicker";
 import { useIntakeAreas } from "../hooks/useIntakeAreas";
 import { CaseTeam } from "./CaseTeam";
 import { CaseEvidence } from "./CaseEvidence";
@@ -302,7 +303,7 @@ function NewRequestForm() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [scopeId, setScopeId] = useState(vault.supportDraft?.scopeId || "");
-  const intake = useIntakeAreas(session);
+  const intake = useIntakeAreas(session, "support");
   const scopeUnavailable = !!scopeId && intake.areas !== null &&
     !intake.areas.some((area) => area.id === scopeId);
   const [saved, setSaved] = useState("");
@@ -443,26 +444,19 @@ function NewRequestForm() {
         )}
       </View>
       <View style={{ gap: 10 }}>
-        <T kind="label">Service area (optional)</T>
-        <T kind="caption">
-          Choose your area for local support. No location permission is needed.
-        </T>
         {scopeUnavailable && (
           <Notice text="Your draft’s area is unavailable. Choose another area or send without one." />
         )}
-        {intake.error && (
-          <Notice text="Service areas are temporarily unavailable. You can send without an area." />
-        )}
-        {[{ id: "", name: "Not sure / another area" }, ...(intake.areas ?? [])].map(
-          (r) => (
-            <Button
-              key={r.id}
-              title={(scopeId === r.id ? "✓ " : "") + r.name}
-              tone={scopeId === r.id ? "plum" : "outline"}
-              onPress={() => setScopeId(r.id)}
-            />
-          ),
-        )}
+        <AreaPicker
+          label="Service area (optional)"
+          hint="Choose your area for local support. You can continue without an area."
+          value={scopeId}
+          onChange={setScopeId}
+          areas={intake.areas}
+          error={intake.error}
+          disabled={busy}
+          noneLabel="Continue without an area"
+        />
       </View>
       <View style={[s.row, { alignItems: "flex-start" }]}>
         <Icon name="lock" size={16} color={colors.muted} />

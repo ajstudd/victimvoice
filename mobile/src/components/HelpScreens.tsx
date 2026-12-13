@@ -16,19 +16,31 @@ import {
   s,
   colors,
 } from "./ui";
-import { createSos, hasActiveSos } from "../lib/create-sos";
+import { availableSosDelivery, createSos, hasActiveSos } from "../lib/create-sos";
+import { useSosAvailability } from "../hooks/useSosAvailability";
 import { defaultSosPreferences } from "../lib/sos-client";
 import { freshSosLocation, validateSosContacts } from "../../../shared/sos";
 import { composeHelp, currentLocation, openCall } from "../lib/actions";
 import { isFreshLocation } from "../lib/safety";
 export function Help() {
-  const { vault, save, ready } = useApp();
+  const { vault, save, ready, session, notice } = useApp();
+  const { sim, cloud, checking } = useSosAvailability();
+  const preferences = vault.sosPreferences || defaultSosPreferences;
+  const delivery = availableSosDelivery(sim, preferences.relay, !!session, !!cloud?.relay);
+  const [now, setNow] = useState(Date.now);
+  const active = hasActiveSos(vault.sos, now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 15000);
+    return () => clearInterval(timer);
+  }, []);
   const [selected, setSelected] = useState<string[] | null>(null);
   const contacts = [...vault.contacts].sort(
     (a, b) => Number(b.primary) - Number(a.primary),
   );
   const recipients =
-    selected === null ? contacts.slice(0, 5).map((c) => c.id) : selected;
+    selected === null
+      ? contacts.slice(0, 5).map((c) => c.id)
+      : selected.filter((id) => contacts.some((contact) => contact.id === id));
   const [location, setLocation] =
     useState<Awaited<ReturnType<typeof currentLocation>>>();
   const [message, setMessage] = useState("");
@@ -90,15 +102,15 @@ export function Help() {
     if (starting.current) return;
     starting.current = true;
     try {
-      if (
-        vault.sos?.status === "active" &&
-        Date.now() - vault.sos.createdAt < 30 * 60000
-      ) {
+      if (hasActiveSos(vault.sos, Date.now())) {
         router.push("/sos");
         return;
       }
-      const preferences = vault.sosPreferences || defaultSosPreferences;
-      if (!preferences.alias.trim()) {
+      if (!contacts.length) {
+        router.push({ pathname: "/contact", params: { from: "help" } });
+        return;
+      }
+      if (!preferences.alias.trim() || !delivery) {
         router.push("/sos-setup");
         return;
       }
@@ -161,43 +173,65 @@ export function Help() {
         icon="phone"
         onPress={() => run(() => openCall("112"))}
       />
-      <Button
-        title={
-          recipients.length
-            ? `Message ${recipients.length === 1 ? "my contact" : `${recipients.length} contacts`}`
-            : "Choose contacts below"
-        }
-        tone="coral"
-        icon="users"
-        busy={busy}
-        disabled={!recipients.length || !ready}
-        onPress={() => run(sendDirect)}
-      />
-      <Row
-        title="Safety message setup"
-        subtitle="SIM permission, Backup SMS and responder choices"
-        icon="settings"
-        onPress={() => router.push("/sos-setup")}
-      />
-      <Button
-        title="Open SMS app instead"
-        tone="cream"
-        icon="message-square"
-        disabled={!recipients.length}
-        onPress={() => run(compose)}
-      />
-      <T kind="caption" color="#D6CBDF">
-        Texts use your saved contacts and message choices. Allow SMS on your
-        phone to send directly. Backup messages need sign-in and an internet
-        connection.
-      </T>
-      <View style={{ gap: 14 }}>
-        <T kind="caption" color="#D6CBDF">
-          Choose up to five people to receive your message
-        </T>
-        <View style={{ gap: 8 }}>
-          {contacts.length ? (
-            contacts.map((c, i) => (
+      {ready && (
+        <>
+          <Button
+            title={
+              active
+                ? "View active safety message"
+                : !contacts.length
+                  ? "Add a trusted contact"
+                  : !preferences.alias.trim()
+                    ? "Set up your safety message"
+                    : !delivery
+                      ? "Set up text sending"
+                      : recipients.length === 0
+                        ? "Choose at least one recipient"
+                        : `Message ${recipients.length === 1 ? "my contact" : `${recipients.length} contacts`}`
+            }
+            tone="coral"
+            icon="users"
+            busy={busy}
+            disabled={!active && !!delivery && !!preferences.alias.trim() && contacts.length > 0 && !recipients.length}
+            onPress={() => run(sendDirect)}
+          />
+          {contacts.length > 0 && (
+            <>
+              <Row
+                title="Safety message setup"
+                subtitle={
+                  !preferences.alias.trim()
+                    ? "Enter and save the name your contacts should see."
+                    : delivery === "sim"
+                      ? "Ready to send texts from your phone."
+                      : delivery === "backup"
+                        ? "Ready to send via Backup SMS."
+                        : checking
+                          ? "Checking Backup SMS availability…"
+                          : "Check SMS permission, default SIM and Backup SMS availability."
+                }
+                icon="settings"
+                onPress={() => router.push("/sos-setup")}
+              />
+              <Button
+                title="Open SMS app instead"
+                tone="cream"
+                icon="message-square"
+                disabled={!recipients.length}
+                onPress={() => run(compose)}
+              />
+            </>
+          )}
+        </>
+      )}
+      {!ready && <Notice text={notice || "Opening your saved contacts and SOS setup…"} />}
+      {contacts.length > 0 && (
+        <View style={{ gap: 14 }}>
+          <T kind="caption" color="#D6CBDF">
+            Choose up to five people to receive your message
+          </T>
+          <View style={{ gap: 8 }}>
+            {contacts.map((c, i) => (
               <Pressable
                 key={c.id}
                 accessibilityRole="checkbox"
@@ -239,17 +273,10 @@ export function Help() {
                   color={colors.paper}
                 />
               </Pressable>
-            ))
-          ) : (
-            <Button
-              title="Add someone I trust"
-              tone="cream"
-              icon="user-plus"
-              onPress={() => router.push("/contact")}
-            />
-          )}
+            ))}
+          </View>
         </View>
-      </View>
+      )}
       <View
         style={{
           borderTopWidth: 1,

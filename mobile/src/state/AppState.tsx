@@ -13,6 +13,7 @@ import { supabase, cloudError, accountClient } from "../lib/supabase";
 import { mergeContacts } from "../lib/contacts";
 import { insertCircleContact } from "../lib/cloud-writes";
 import { createVaultWriter } from "../lib/vault-writer";
+import type { JourneyAlert } from "../lib/journey-checkin";
 
 export type Contact = {
   id: string;
@@ -35,6 +36,7 @@ export type Vault = {
   pushToken?: string;
   sosPreferences?: import("../lib/sos-client").SosPreferences;
   sos?: import("../lib/sos-client").LocalSos;
+  sosClosures?: import("../lib/sos-closure").SosClosure[];
   removedContactIds?: string[];
   supportDraft?: {
     body: string;
@@ -43,7 +45,7 @@ export type Vault = {
     volunteers: boolean;
     scopeId?: string;
   };
-  journey?: { deadline: number; destination: string };
+  journey?: { deadline: number; destination: string; alert?: JourneyAlert };
   contacts: Contact[];
   notes: Note[];
   plan: Plan;

@@ -16,6 +16,7 @@ type SmsModule = {
   getAttemptAsync: (id: string) => Promise<
     Omit<NativeResult, "status"> & {
       status: NativeResult["status"] | "missing";
+      acceptedParts?: number;
     }
   >;
 };

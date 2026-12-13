@@ -87,6 +87,16 @@ test("three brief firm pulses over two seconds are detected with 50 Hz sampling"
   assert.deepEqual(hits, [2180]);
 });
 
+test("three distinct fast shakes can trigger on the third peak", () => {
+  const detector = new ShakeDetector();
+  const hits: number[] = [];
+  for (let at = 0; at <= 600; at += 20) {
+    const peak = [40, 220, 400].some((start) => at >= start && at < start + 40);
+    if (detector.sample(peak ? 2.1 : 1, at)) hits.push(at);
+  }
+  assert.deepEqual(hits, [400]);
+});
+
 test("normal handling sustained acceleration and isolated impacts do not count as three shakes", () => {
   for (const value of [1, 1.3, 2.8]) {
     const detector = new ShakeDetector();

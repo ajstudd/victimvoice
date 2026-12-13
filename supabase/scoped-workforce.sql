@@ -13,6 +13,7 @@ create table if not exists public.vv_operating_scopes (
 );
 alter table public.vv_operating_scopes add column if not exists retired_at timestamptz;
 alter table public.vv_operating_scopes add column if not exists revision integer not null default 1;
+alter table public.vv_operating_scopes add column if not exists accept_volunteers boolean;
 insert into public.vv_operating_scopes(id,name,kind,parent_id,accept_applications) values
  ('india','India','country',null,false),('madhya_pradesh','Madhya Pradesh','state','india',false),
  ('odisha','Odisha','state','india',false),('tripura','Tripura','state','india',true),
@@ -22,6 +23,18 @@ create table if not exists public.vv_response_scopes (
  region_id text primary key references public.vv_sos_regions,scope_id text not null unique references public.vv_operating_scopes
 );
 insert into public.vv_response_scopes values('bhopal','bhopal'),('tripura','tripura'),('bhubaneswar','bhubaneswar') on conflict do nothing;
+-- Preserve the original pilot availability on first upgrade only.
+update public.vv_operating_scopes s set accept_volunteers=accept_applications
+  and exists(select 1 from public.vv_response_scopes r where r.scope_id=s.id)
+where accept_volunteers is null;
+alter table public.vv_operating_scopes alter column accept_volunteers set default false;
+alter table public.vv_operating_scopes alter column accept_volunteers set not null;
+
+create or replace function public.vv_sos_region_open(p_region text)
+returns boolean language sql stable set search_path='' as $$
+ select exists(select 1 from public.vv_response_scopes r join public.vv_operating_scopes s on s.id=r.scope_id
+   where r.region_id=p_region and s.retired_at is null);
+$$;
 create table if not exists public.vv_staff_profiles (
  user_id uuid primary key references auth.users on delete cascade,
  display_name text not null check(length(btrim(display_name)) between 2 and 80),
@@ -38,6 +51,7 @@ create table if not exists public.vv_staff_memberships (
  primary key(user_id,scope_id)
 );
 create index if not exists vv_staff_memberships_active on public.vv_staff_memberships(user_id,role) where enabled;
+alter table public.vv_staff_memberships add column if not exists responsibilities text not null default '' check(length(responsibilities)<=500);
 create table if not exists public.vv_staff_invites (
  id uuid primary key default gen_random_uuid(),account_id uuid not null references auth.users on delete cascade,
  scope_id text not null references public.vv_operating_scopes,role text not null check(role in('admin','employee')),
@@ -47,6 +61,24 @@ create table if not exists public.vv_staff_invites (
  expires_at timestamptz not null default now()+interval '7 days',review_until timestamptz not null default now()+interval '90 days',
  consumed_at timestamptz,revoked_at timestamptz,created_at timestamptz not null default now()
 );
+create table if not exists public.vv_staff_enrollments (
+ id uuid primary key, created_by uuid not null references auth.users on delete cascade,
+ email text not null check(length(email)<=254), role text not null check(role in('admin','employee','volunteer')),
+ token_hash text not null unique check(token_hash ~ '^[0-9a-f]{64}$'),
+ created_at timestamptz not null default now(), expires_at timestamptz not null default now()+interval '7 days',
+ sent_at timestamptz, revoked_at timestamptz, submitted_at timestamptz,
+ applicant_id uuid references auth.users on delete cascade,
+ display_name text check(length(display_name) between 2 and 80),
+ organisation text check(length(organisation) between 2 and 120),
+ languages text not null default '' check(length(languages)<=250),
+ skills text not null default '' check(length(skills)<=500),
+ responsibilities text not null default '' check(length(responsibilities)<=500),
+ invite_id uuid unique references public.vv_staff_invites on delete cascade
+);
+alter table public.vv_staff_enrollments add column if not exists delivery_method text not null default 'email'
+ check(delivery_method in('email','link'));
+create index if not exists vv_staff_enrollments_sender on public.vv_staff_enrollments(created_by,created_at desc);
+create index if not exists vv_staff_enrollments_applicant on public.vv_staff_enrollments(applicant_id) where applicant_id is not null;
 create table if not exists public.vv_volunteer_applications (
  user_id uuid primary key references auth.users on delete cascade,scope_id text not null references public.vv_operating_scopes,
  display_name text not null check(length(btrim(display_name)) between 2 and 80),
@@ -140,7 +172,7 @@ end $$;
 create or replace function public.vv2_context() returns jsonb language plpgsql stable security definer set search_path='' as $$
 begin
  if auth.uid() is null then raise exception 'Sign in required' using errcode='28000';end if;
- return jsonb_build_object('role',public.vv2_role(),'mfa',public.vv_staff_mfa(),'display_name',public.vv2_name(),'memberships',(select coalesce(jsonb_agg(jsonb_build_object('scope_id',m.scope_id,'scope_name',s.name,'role',m.role,'expires_at',m.expires_at,'available_until',m.available_until)),'[]') from public.vv_staff_memberships m join public.vv_operating_scopes s on s.id=m.scope_id where user_id=auth.uid() and public.vv2_staff_valid(m.user_id,m.role,m.scope_id)));
+ return jsonb_build_object('role',public.vv2_role(),'mfa',public.vv_staff_mfa(),'display_name',public.vv2_name(),'memberships',(select coalesce(jsonb_agg(jsonb_build_object('scope_id',m.scope_id,'scope_name',s.name,'role',m.role,'expires_at',m.expires_at,'available_until',m.available_until,'responsibilities',m.responsibilities)),'[]') from public.vv_staff_memberships m join public.vv_operating_scopes s on s.id=m.scope_id where user_id=auth.uid() and public.vv2_staff_valid(m.user_id,m.role,m.scope_id)));
 end $$;
 -- Check and lock the destination for new work. Retirement keeps existing work and permissions intact.
 create or replace function public.vv2_require_active_scope(p_scope text,p_intake boolean default false)
@@ -156,13 +188,17 @@ create or replace function public.vv2_scope_can_delete(p_scope text)
 returns boolean language sql stable set search_path='' as $$
  select p_scope not in ('india','madhya_pradesh','odisha','tripura','bhopal','bhubaneswar')
    and not exists(select 1 from public.vv_operating_scopes where parent_id=p_scope)
-   and not exists(select 1 from public.vv_response_scopes where scope_id=p_scope)
+   and not exists(select 1 from public.vv_response_scopes m join public.vv_sos_regions r on r.id=m.region_id
+                  where m.scope_id=p_scope and (r.verified_at is not null or r.boundary is not null or r.volunteer_enabled
+                    or exists(select 1 from public.vv_sos_events where region_id=m.region_id)
+                    or exists(select 1 from public.vv_sos_agencies where region_id=m.region_id)
+                    or exists(select 1 from public.vv_sos_responders where region_id=m.region_id)))
    and not exists(select 1 from public.vv_staff_memberships where scope_id=p_scope)
    and not exists(select 1 from public.vv_staff_invites where scope_id=p_scope)
    and not exists(select 1 from public.vv_volunteer_applications where scope_id=p_scope)
    and not exists(select 1 from public.support_requests where scope_id=p_scope)
    and not exists(select 1 from public.vv_governance_audit where scope_id=p_scope
-                  and action not in ('scope_created','scope_updated','scope_retired'));
+                  and action not in ('scope_created','scope_updated','scope_retired','scope_reactivated','scope_intake_updated'));
 $$;
 
 create or replace function public.vv2_scopes(p_management boolean default false)
@@ -173,6 +209,7 @@ begin
    jsonb_build_object('id',s.id,'name',s.name,'kind',s.kind,'parent_id',s.parent_id,
                       'accept_applications',s.accept_applications,'response_region',r.region_id)
    || case when p_management then jsonb_build_object('retired_at',s.retired_at,'revision',s.revision,
+     'accept_volunteers',s.accept_volunteers,
      'can_delete',case when public.vv2_superadmin() then public.vv2_scope_can_delete(s.id) else false end)
       else '{}'::jsonb end
    order by s.name,s.id),'[]')
@@ -180,6 +217,34 @@ begin
  where (not p_management and s.retired_at is null and s.accept_applications and r.region_id is not null)
     or (p_management and public.vv2_manage_scope(s.id)));
 end $$;
+
+create or replace function public.vv2_intake_areas(p_kind text)
+returns jsonb language plpgsql stable security definer set search_path='' as $$
+begin
+ if auth.uid() is null then raise exception 'Sign in required';end if;
+ if p_kind is null or p_kind not in('support','volunteer') then raise exception 'Choose an intake type';end if;
+ return (select coalesce(jsonb_agg(jsonb_build_object(
+   'id',s.id,'name',s.name,'detail',(select string_agg(a.name,' / ' order by path.depth desc)
+     from unnest(public.vv2_scope_path(s.id)) with ordinality as path(id,depth)
+     join public.vv_operating_scopes a on a.id=path.id where path.depth>1)
+ ) order by s.name,s.id),'[]')
+ from public.vv_operating_scopes s
+ where s.retired_at is null and (
+   (p_kind='support' and s.accept_applications) or
+   (p_kind='volunteer' and s.accept_volunteers and exists(select 1 from public.vv_response_scopes where scope_id=s.id))
+ ));
+end $$;
+
+create or replace function public.vv2_public_response_areas()
+returns jsonb language sql stable security definer set search_path='' as $$
+ select coalesce(jsonb_agg(jsonb_build_object('id',r.id,'name',s.name,'scope',r.scope,
+   'detail',(select string_agg(a.name,' / ' order by path.depth desc)
+     from unnest(public.vv2_scope_path(s.id)) with ordinality as path(id,depth)
+     join public.vv_operating_scopes a on a.id=path.id where path.depth>1)
+ ) order by s.name,r.id),'[]')
+ from public.vv_sos_regions r join public.vv_response_scopes m on m.region_id=r.id
+ join public.vv_operating_scopes s on s.id=m.scope_id where s.retired_at is null;
+$$;
 
 create or replace function public.vv2_validate_scope_parent(p_scope text,p_parent text)
 returns void language plpgsql set search_path='' as $$
@@ -286,7 +351,7 @@ end $$;
 
 create or replace function public.vv2_remove_scope(p_scope text,p_revision integer,p_retire boolean)
 returns void language plpgsql security definer set search_path='' as $$
-declare area public.vv_operating_scopes; details jsonb;
+declare area public.vv_operating_scopes; details jsonb; response_id text;
 begin
  area := public.vv2_area_for_change(p_scope,p_revision);
  if p_retire is null then raise exception 'Choose delete or retire'; end if;
@@ -301,12 +366,58 @@ begin
    update public.vv_operating_scopes set retired_at=now(),revision=revision+1 where id=p_scope;
    perform public.vv2_log('scope_retired',p_scope,null,'Administrative area retired',details);
  else
+   select region_id into response_id from public.vv_response_scopes where scope_id=p_scope;
+   if response_id is not null then
+     perform 1 from public.vv_sos_regions where id=response_id for update;
+   end if;
    if not public.vv2_scope_can_delete(p_scope) then
      raise exception 'Only unused areas with no child areas can be deleted';
+   end if;
+   if response_id is not null then
+     delete from public.vv_response_scopes where scope_id=p_scope;
+     delete from public.vv_sos_regions where id=response_id;
    end if;
    delete from public.vv_operating_scopes where id=p_scope;
    perform public.vv2_log('scope_deleted',null,null,'Administrative area deleted',details);
  end if;
+end $$;
+
+create or replace function public.vv2_reactivate_scope(p_scope text,p_revision integer)
+returns void language plpgsql security definer set search_path='' as $$
+declare area public.vv_operating_scopes;
+begin
+ area := public.vv2_area_for_change(p_scope,p_revision);
+ if area.retired_at is null then raise exception 'This area is already active';end if;
+ if exists(select 1 from public.vv_operating_scopes
+    where id<>p_scope and id=any(public.vv2_scope_path(p_scope)) and retired_at is not null) then
+   raise exception 'Reactivate the parent area first';
+ end if;
+ update public.vv_operating_scopes set retired_at=null,revision=revision+1 where id=p_scope;
+ perform public.vv2_log('scope_reactivated',p_scope,null,'Administrative area reactivated',
+   jsonb_build_object('area_id',p_scope,'name',area.name));
+end $$;
+
+create or replace function public.vv2_configure_scope_intake(
+ p_scope text,p_revision integer,p_support boolean,p_volunteer boolean,p_response_source text default null
+) returns void language plpgsql security definer set search_path='' as $$
+declare area public.vv_operating_scopes; source text:=btrim(coalesce(p_response_source,''));
+begin
+ area := public.vv2_area_for_change(p_scope,p_revision);
+ if area.retired_at is not null then raise exception 'Reactivate this area before configuring intake';end if;
+ if p_support is null or p_volunteer is null then raise exception 'Select the intake settings';end if;
+ if p_volunteer and not exists(select 1 from public.vv_response_scopes where scope_id=p_scope) then
+   if length(source)>500 or source !~ '^https://[^[:space:]/]+(/[^[:space:]]*)?$' then
+     raise exception 'Enter an official HTTPS page for this response area';
+   end if;
+   -- A directory entry allows applicants to identify an area. Emergency
+   -- dispatch still requires a reviewed boundary in the emergency desk.
+   insert into public.vv_sos_regions(id,name,scope,source_url)
+    values(p_scope,area.name,replace(area.kind,'_',' '),source);
+   insert into public.vv_response_scopes(region_id,scope_id) values(p_scope,p_scope);
+ end if;
+ update public.vv_operating_scopes set accept_applications=p_support,accept_volunteers=p_volunteer,revision=revision+1 where id=p_scope;
+ perform public.vv2_log('scope_intake_updated',p_scope,null,'Area intake updated',
+   jsonb_build_object('area_id',p_scope,'support',p_support,'volunteer',p_volunteer));
 end $$;
 create or replace function public.vv2_invite_staff(p_account uuid,p_role text,p_scope text,p_name text,p_organisation text,p_reference text,p_checks boolean) returns text language plpgsql security definer set search_path='' as $$
 declare token text:=gen_random_uuid()::text;
@@ -328,12 +439,14 @@ begin
  values(p_account,p_scope,p_role,btrim(p_name),btrim(p_organisation),encode(sha256(convert_to(token,'UTF8')),'hex'),auth.uid(),p_reference);
  perform public.vv2_log('staff_invited',p_scope,p_account,p_reference,jsonb_build_object('role',p_role));return token;
 end $$;
-create or replace function public.vv2_accept_staff(p_token text) returns void language plpgsql security definer set search_path='' as $$
+-- Both code and email invitation paths use the same account, area, sponsor and grant checks.
+create or replace function public.vv2_consume_staff_invite(p_invite uuid) returns void language plpgsql set search_path='' as $$
 declare i public.vv_staff_invites;
 begin
  if not public.vv_staff_mfa() or not public.vv2_verified_account(auth.uid()) then raise exception 'Verified sign-in and authenticator verification required';end if;
  lock table public.vv_operating_scopes in share mode;
- select * into i from public.vv_staff_invites where account_id=auth.uid() and token_hash=encode(sha256(convert_to(p_token,'UTF8')),'hex') and consumed_at is null and revoked_at is null and expires_at>now() and review_until>now() for update;
+ perform pg_advisory_xact_lock(hashtextextended('vv-staff-account:'||auth.uid()::text,0));
+ select * into i from public.vv_staff_invites where id=p_invite and account_id=auth.uid() and consumed_at is null and revoked_at is null and expires_at>now() and review_until>now() for update;
  if not found then raise exception 'This invitation is invalid, expired, revoked or for a different account';end if;
  perform public.vv2_require_active_scope(i.scope_id);
  if (i.role='admin' and not public.vv2_superadmin(i.created_by)) or (i.role='employee' and not public.vv2_staff_valid(i.created_by,'admin',i.scope_id)) then raise exception 'The inviting account no longer has authority for this area';end if;
@@ -344,6 +457,12 @@ begin
  on conflict(user_id,scope_id) do update set role=excluded.role,enabled=true,sponsor_id=excluded.sponsor_id,granted_by=excluded.granted_by,review_reference=excluded.review_reference,expires_at=excluded.expires_at,available_until=null;
  update public.vv_staff_invites set consumed_at=now() where id=i.id;
  perform public.vv2_log('staff_invitation_accepted',i.scope_id,auth.uid(),i.review_reference,jsonb_build_object('role',i.role));
+end $$;
+create or replace function public.vv2_accept_staff(p_token text) returns void language plpgsql security definer set search_path='' as $$
+begin
+ perform public.vv2_consume_staff_invite(
+   (select id from public.vv_staff_invites where account_id=auth.uid() and token_hash=encode(sha256(convert_to(p_token,'UTF8')),'hex'))
+ );
 end $$;
 create or replace function public.vv2_revoke_invite(p_id uuid,p_reason text) returns void language plpgsql security definer set search_path='' as $$
 declare i public.vv_staff_invites;
@@ -381,10 +500,14 @@ end $$;
 create or replace function public.vv2_apply_volunteer(p_scope text,p_name text,p_organisation text,p_languages text,p_skills text,p_availability text,p_consent boolean) returns void language plpgsql security definer set search_path='' as $$
 begin
  if not public.vv2_verified_account(auth.uid()) then raise exception 'Sign in with a verified account first';end if;
+ perform pg_advisory_xact_lock(hashtextextended('vv-staff-account:'||auth.uid()::text,0));
  if not coalesce(p_consent,false) then raise exception 'Read the application notice and confirm your agreement to review and training';end if;
  if public.vv2_superadmin() or exists(select 1 from public.vv_staff_memberships where user_id=auth.uid() and enabled and expires_at>now()) then raise exception 'Staff and volunteer response roles must use separate approved accounts';end if;
- perform public.vv2_require_active_scope(p_scope,true);
- if not exists(select 1 from public.vv_response_scopes where scope_id=p_scope) then raise exception 'Choose an area accepting volunteer applications';end if;
+ perform public.vv2_require_active_scope(p_scope);
+ if not exists(select 1 from public.vv_response_scopes r join public.vv_operating_scopes s on s.id=r.scope_id
+               where r.scope_id=p_scope and s.accept_volunteers) then
+   raise exception 'Choose an area accepting volunteer applications';
+ end if;
  insert into public.vv_volunteer_applications(user_id,scope_id,display_name,organisation,languages,skills,availability)
  values(auth.uid(),p_scope,btrim(p_name),btrim(p_organisation),btrim(p_languages),btrim(p_skills),btrim(p_availability));
  perform public.vv2_log('volunteer_application_submitted',p_scope,auth.uid(),'Applicant requested review');
@@ -442,13 +565,216 @@ create or replace function public.vv2_field_eligible(p_user uuid) returns boolea
  and public.vv2_staff_valid(reviewed_by,'employee',scope_id) and (public.vv2_superadmin(field_approved_by) or public.vv2_staff_valid(field_approved_by,'admin',scope_id)));
 $$;
 
+-- The invitation link identifies a pending work profile. Only a separate reviewed
+-- staff invitation can create a membership, and it still requires the recipient's MFA.
+create or replace function public.vv2_enrollment_role(p_volunteer boolean)
+returns text language sql stable set search_path='' as $$
+ select case when public.vv_staff_mfa() then
+   case when public.vv2_role() in ('superadmin','admin') then
+     case when p_volunteer then 'volunteer' when public.vv2_superadmin() then 'admin' else 'employee' end
+   end end;
+$$;
+
+drop function if exists public.vv2_issue_staff_enrollment(uuid,text,text,boolean);
+create or replace function public.vv2_issue_staff_enrollment(
+ p_id uuid,p_email text,p_token_hash text,p_volunteer boolean,p_delivery_method text default 'email'
+)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare
+ email_address text := lower(btrim(p_email));
+ invite_role text := public.vv2_enrollment_role(p_volunteer);
+ enrollment public.vv_staff_enrollments;
+begin
+ if invite_role is null then raise exception 'Only an authorized manager with authenticator verification can invite people';end if;
+ if p_delivery_method is null or p_delivery_method not in('email','link') or (p_delivery_method='link' and p_volunteer) then
+   raise exception 'Choose how to share the invitation';
+ end if;
+ if p_id is null or email_address is null or length(email_address)>254
+    or email_address !~ '^[^[:space:]@,<>]+@[^[:space:]@,<>]+[.][^[:space:]@,<>]+$'
+    or p_token_hash is null or p_token_hash !~ '^[0-9a-f]{64}$' then
+   raise exception 'Enter a single valid work email address';
+ end if;
+ perform pg_advisory_xact_lock(hashtextextended('vv-staff-inviter:'||auth.uid()::text,0));
+ select * into enrollment from public.vv_staff_enrollments where id=p_id;
+ if found then
+   if enrollment.created_by<>auth.uid() or enrollment.email<>email_address or enrollment.role<>invite_role
+      or enrollment.delivery_method<>p_delivery_method
+      or enrollment.token_hash<>p_token_hash or enrollment.revoked_at is not null
+      or enrollment.expires_at<=now() or enrollment.applicant_id is not null then
+     raise exception 'This invitation can no longer be emailed';
+   end if;
+   return jsonb_build_object('sent',enrollment.sent_at is not null);
+ end if;
+ if exists(select 1 from public.vv_staff_enrollments e left join public.vv_staff_invites i on i.id=e.invite_id
+      where e.created_by=auth.uid() and e.email=email_address and e.role=invite_role and e.expires_at>now()
+      and e.revoked_at is null and i.consumed_at is null and i.revoked_at is null) then
+   raise exception 'An active invitation already exists for this email. Use the entry below.';
+ end if;
+ if (select count(*) from public.vv_staff_enrollments where created_by=auth.uid() and created_at>now()-interval '1 day')>=30 then
+   raise exception 'You can issue up to 30 invitations in a day';
+ end if;
+ insert into public.vv_staff_enrollments(id,created_by,email,role,token_hash,delivery_method)
+ values(p_id,auth.uid(),email_address,invite_role,p_token_hash,p_delivery_method);
+ perform public.vv2_log('onboarding_invitation_created',null,null,'',
+   jsonb_build_object('enrollment_id',p_id,'role',invite_role,'delivery_method',p_delivery_method));
+ return jsonb_build_object('sent',false);
+end $$;
+
+create or replace function public.vv2_note_staff_enrollment_email(p_id uuid,p_sender uuid)
+returns void language sql security definer set search_path='' as $$
+ update public.vv_staff_enrollments set sent_at=coalesce(sent_at,now())
+ where id=p_id and created_by=p_sender and delivery_method='email';
+$$;
+
+create or replace function public.vv2_staff_enrollment_queue()
+returns jsonb language plpgsql stable security definer set search_path='' as $$
+begin
+ if public.vv2_enrollment_role(false) is null then raise exception 'Only the inviting manager can review these invitations';end if;
+ return (select coalesce(jsonb_agg(to_jsonb(q)),'[]') from (
+   select e.id,e.email,e.role,e.delivery_method,e.sent_at,e.created_at,e.expires_at,e.submitted_at,
+     e.display_name,e.organisation,e.languages,e.skills,(e.invite_id is not null) as approved
+   from public.vv_staff_enrollments e left join public.vv_staff_invites i on i.id=e.invite_id
+   where e.created_by=auth.uid() and e.role=public.vv2_enrollment_role(e.role='volunteer')
+     and e.revoked_at is null and e.expires_at>now() and i.consumed_at is null and i.revoked_at is null
+   order by (e.submitted_at is not null and e.invite_id is null) desc,e.created_at desc limit 100
+ ) q);
+end $$;
+
+create or replace function public.vv2_verified_invite_email(p_email text)
+returns boolean language sql stable set search_path='' as $$
+ select exists(select 1 from auth.users u where u.id=auth.uid() and u.email_confirmed_at is not null and lower(btrim(u.email))=p_email);
+$$;
+
+create or replace function public.vv2_staff_enrollment_link(p_token text)
+returns text language sql stable security definer set search_path='' as $$
+ select coalesce((
+   select case when e.applicant_id is null then 'new' else 'claimed' end
+   from public.vv_staff_enrollments e
+   where p_token ~ '^[0-9a-f]{64}$' and e.token_hash=encode(sha256(convert_to(p_token,'UTF8')),'hex')
+     and e.role in('admin','employee') and e.created_by<>auth.uid()
+     and (e.applicant_id=auth.uid() or (
+       e.applicant_id is null and e.revoked_at is null and e.expires_at>now() and public.vv2_verified_invite_email(e.email)
+     ))
+ ),'unavailable');
+$$;
+
+create or replace function public.vv2_submit_staff_enrollment(p_token text,p_name text,p_org text,p_languages text,p_skills text)
+returns void language plpgsql security definer set search_path='' as $$
+declare enrollment public.vv_staff_enrollments;
+begin
+ if p_token is null or p_token !~ '^[0-9a-f]{64}$' or auth.uid() is null then
+   raise exception 'Open your invitation link and sign in with the invited email address';
+ end if;
+ select * into enrollment from public.vv_staff_enrollments
+ where token_hash=encode(sha256(convert_to(p_token,'UTF8')),'hex') and role in('admin','employee')
+   and revoked_at is null and expires_at>now()
+ for update;
+ if not found or not public.vv2_verified_invite_email(enrollment.email) or enrollment.created_by=auth.uid()
+    or (enrollment.applicant_id is not null and enrollment.applicant_id<>auth.uid()) then
+   raise exception 'The invitation is unavailable. Use the verified email address it was sent to.';
+ end if;
+ if enrollment.applicant_id=auth.uid() then return;end if;
+ if length(btrim(coalesce(p_name,''))) not between 2 and 80
+    or length(btrim(coalesce(p_org,''))) not between 2 and 120
+    or length(btrim(coalesce(p_languages,'')))>250
+    or length(btrim(coalesce(p_skills,'')))>500 then
+   raise exception 'Check your work name, organisation, languages and skills';
+ end if;
+ update public.vv_staff_enrollments set applicant_id=auth.uid(),submitted_at=now(),expires_at=now()+interval '30 days',
+   display_name=btrim(p_name),organisation=btrim(p_org),languages=btrim(coalesce(p_languages,'')),skills=btrim(coalesce(p_skills,''))
+ where id=enrollment.id;
+ perform public.vv2_log('work_profile_submitted',null,auth.uid(),'',jsonb_build_object('enrollment_id',enrollment.id));
+end $$;
+
+create or replace function public.vv2_review_staff_enrollment(
+ p_id uuid,p_scope text,p_name text,p_org text,p_languages text,p_skills text,p_responsibilities text,p_reference text,p_checks boolean
+) returns void language plpgsql security definer set search_path='' as $$
+declare
+ enrollment public.vv_staff_enrollments;
+ approval_code text;
+ approval public.vv_staff_invites;
+begin
+ select * into enrollment from public.vv_staff_enrollments where id=p_id and created_by=auth.uid() for update;
+ if not found or enrollment.role is distinct from public.vv2_enrollment_role(false)
+    or enrollment.applicant_id is null or enrollment.revoked_at is not null or enrollment.expires_at<=now() then
+   raise exception 'This work profile is unavailable for review';
+ end if;
+ if enrollment.invite_id is not null then raise exception 'This work profile was already approved';end if;
+ if not exists(select 1 from auth.users u where u.id=enrollment.applicant_id and u.email_confirmed_at is not null and lower(btrim(u.email))=enrollment.email) then
+   raise exception 'The applicant changed their sign-in email. Revoke this invitation and invite their current email.';
+ end if;
+ if length(btrim(coalesce(p_name,''))) not between 2 and 80 or length(btrim(coalesce(p_org,''))) not between 2 and 120
+    or length(btrim(coalesce(p_languages,'')))>250 or length(btrim(coalesce(p_skills,'')))>500
+    or length(btrim(coalesce(p_responsibilities,'')))>500 then
+   raise exception 'Check the work profile fields and their length';
+ end if;
+ approval_code := public.vv2_invite_staff(enrollment.applicant_id,enrollment.role,p_scope,p_name,p_org,p_reference,p_checks);
+ select * into strict approval from public.vv_staff_invites where token_hash=encode(sha256(convert_to(approval_code,'UTF8')),'hex');
+ update public.vv_staff_enrollments set invite_id=approval.id,expires_at=approval.expires_at,
+   display_name=btrim(p_name),organisation=btrim(p_org),languages=btrim(coalesce(p_languages,'')),
+   skills=btrim(coalesce(p_skills,'')),responsibilities=btrim(coalesce(p_responsibilities,''))
+ where id=enrollment.id;
+end $$;
+
+create or replace function public.vv2_my_staff_enrollments()
+returns jsonb language sql stable security definer set search_path='' as $$
+ select coalesce(jsonb_agg(to_jsonb(q)),'[]') from (
+   select e.id,e.role,e.display_name,s.name as scope_name,e.responsibilities,
+     case when i.consumed_at is not null then 'active'
+       when e.revoked_at is not null or i.revoked_at is not null then 'revoked'
+       when e.expires_at<=now() then 'expired'
+       when i.id is not null then 'approved'
+       else 'submitted' end as status
+   from public.vv_staff_enrollments e
+   left join public.vv_staff_invites i on i.id=e.invite_id
+   left join public.vv_operating_scopes s on s.id=i.scope_id
+   where e.applicant_id=auth.uid()
+     and (i.consumed_at is null or i.consumed_at>now()-interval '7 days')
+     and e.expires_at>now()-interval '30 days'
+   order by e.submitted_at desc limit 20
+ ) q;
+$$;
+
+create or replace function public.vv2_activate_staff_enrollment(p_id uuid)
+returns void language plpgsql security definer set search_path='' as $$
+declare enrollment public.vv_staff_enrollments;
+begin
+ if not public.vv_staff_mfa() then raise exception 'Verify your authenticator before activating staff access';end if;
+ select * into enrollment from public.vv_staff_enrollments where id=p_id and applicant_id=auth.uid() for update;
+ if not found or enrollment.invite_id is null or enrollment.revoked_at is not null
+    or enrollment.expires_at<=now() or not public.vv2_verified_invite_email(enrollment.email) then
+   raise exception 'This approval is unavailable for your current verified email';
+ end if;
+ if exists(select 1 from public.vv_staff_invites where id=enrollment.invite_id and consumed_at is not null) then return;end if;
+ perform public.vv2_consume_staff_invite(enrollment.invite_id);
+ update public.vv_staff_profiles set languages=enrollment.languages,skills=enrollment.skills where user_id=auth.uid();
+ update public.vv_staff_memberships set responsibilities=enrollment.responsibilities
+ where user_id=auth.uid() and scope_id=(select scope_id from public.vv_staff_invites where id=enrollment.invite_id);
+end $$;
+
+create or replace function public.vv2_revoke_staff_enrollment(p_id uuid)
+returns void language plpgsql security definer set search_path='' as $$
+declare enrollment public.vv_staff_enrollments;
+begin
+ select * into enrollment from public.vv_staff_enrollments where id=p_id and created_by=auth.uid() for update;
+ if not found or enrollment.role is distinct from public.vv2_enrollment_role(enrollment.role='volunteer')
+    or enrollment.revoked_at is not null or exists(select 1 from public.vv_staff_invites where id=enrollment.invite_id and consumed_at is not null) then
+   raise exception 'This outstanding invitation cannot be revoked';
+ end if;
+ if enrollment.invite_id is not null then
+   perform public.vv2_revoke_invite(enrollment.invite_id,'Inviter cancelled the onboarding invitation');
+ end if;
+ update public.vv_staff_enrollments set revoked_at=now() where id=p_id;
+ perform public.vv2_log('onboarding_invitation_revoked',null,enrollment.applicant_id,'',jsonb_build_object('enrollment_id',p_id));
+end $$;
+
 -- Accountable management views: never expose account passwords, personal phone numbers or raw identity documents.
 create or replace function public.vv2_console() returns jsonb language plpgsql stable security definer set search_path='' as $$
 begin
  if not public.vv_staff_mfa() or public.vv2_role() not in('superadmin','admin','employee') then raise exception 'Verified staff access required';end if;
  return jsonb_build_object(
- 'staff',(select coalesce(jsonb_agg(to_jsonb(q)),'[]') from(select m.user_id,m.scope_id,s.name as scope_name,m.role,m.enabled,m.expires_at,m.sponsor_id,p.display_name,p.organisation,m.available_until from public.vv_staff_memberships m join public.vv_staff_profiles p using(user_id) join public.vv_operating_scopes s on s.id=m.scope_id where public.vv2_superadmin() or (m.role='employee' and public.vv2_manage_scope(m.scope_id)) order by p.display_name limit 200) q),
- 'invites',(select coalesce(jsonb_agg(to_jsonb(q)),'[]') from(select id,account_id,scope_id,role,display_name,expires_at from public.vv_staff_invites where consumed_at is null and revoked_at is null and expires_at>now() and (public.vv2_superadmin() or (role='employee' and public.vv2_manage_scope(scope_id))) order by created_at desc limit 100) q),
+ 'staff',(select coalesce(jsonb_agg(to_jsonb(q)),'[]') from(select m.user_id,m.scope_id,s.name as scope_name,m.role,m.enabled,m.expires_at,m.sponsor_id,p.display_name,p.organisation,m.available_until,m.responsibilities from public.vv_staff_memberships m join public.vv_staff_profiles p using(user_id) join public.vv_operating_scopes s on s.id=m.scope_id where public.vv2_superadmin() or (m.role='employee' and public.vv2_manage_scope(m.scope_id)) order by p.display_name limit 200) q),
+ 'invites',(select coalesce(jsonb_agg(to_jsonb(q)),'[]') from(select id,account_id,scope_id,role,display_name,expires_at from public.vv_staff_invites where consumed_at is null and revoked_at is null and expires_at>now() and not exists(select 1 from public.vv_staff_enrollments e where e.invite_id=vv_staff_invites.id) and (public.vv2_superadmin() or (role='employee' and public.vv2_manage_scope(scope_id))) order by created_at desc limit 100) q),
  'applications',(select coalesce(jsonb_agg(to_jsonb(q)),'[]') from(select a.user_id,a.scope_id,s.name as scope_name,a.display_name,a.organisation,a.status,a.field_status,a.reviewer_id,a.reviewed_by,a.review_due,a.field_review_due,a.created_at from public.vv_volunteer_applications a join public.vv_operating_scopes s on s.id=a.scope_id where public.vv2_manage_scope(a.scope_id) or public.vv2_employee_scope(a.scope_id) order by a.updated_at desc limit 100) q),
  'audit',(select coalesce(jsonb_agg(to_jsonb(q)),'[]') from(select id,actor_id,actor_role,action,scope_id,subject_id,reason,details,created_at from public.vv_governance_audit where public.vv2_superadmin() or (scope_id is not null and public.vv2_manage_scope(scope_id)) order by created_at desc limit 100) q),
  'reports',(select coalesce(jsonb_agg(to_jsonb(q)),'[]') from(select r.* from public.vv_safety_reports r left join public.support_requests c on c.id=r.request_id left join public.vv_sos_events e on e.id=r.event_id left join public.vv_response_scopes z on z.region_id=e.region_id where r.state<>'closed' and (public.vv2_superadmin() or public.vv2_manage_scope(coalesce(c.scope_id,z.scope_id))) order by r.created_at limit 100) q));
@@ -651,7 +977,7 @@ end $$;
 create or replace function public.vv_sos_areas() returns jsonb language plpgsql stable security definer set search_path='' as $$
 begin
  if not public.vv_staff_mfa() or public.vv2_role() not in('superadmin','admin') then raise exception 'Local admin access required';end if;
- return jsonb_build_object('regions',(select coalesce(jsonb_agg(to_jsonb(r)-'boundary'||jsonb_build_object('geometry',case when public.vv2_superadmin() then extensions.st_asgeojson(r.boundary::extensions.geometry)::jsonb end)),'[]') from public.vv_sos_regions r join public.vv_response_scopes s on s.region_id=r.id where public.vv2_manage_scope(s.scope_id)),
+ return jsonb_build_object('regions',(select coalesce(jsonb_agg(to_jsonb(r)-'boundary'||jsonb_build_object('name',(select name from public.vv_operating_scopes where id=s.scope_id),'geometry',case when public.vv2_superadmin() then extensions.st_asgeojson(r.boundary::extensions.geometry)::jsonb end)),'[]') from public.vv_sos_regions r join public.vv_response_scopes s on s.region_id=r.id where public.vv2_manage_scope(s.scope_id)),
  'agencies',(select coalesce(jsonb_agg(to_jsonb(a)-'boundary'),'[]') from public.vv_sos_agencies a join public.vv_response_scopes s on s.region_id=a.region_id where public.vv2_manage_scope(s.scope_id)));
 end $$;
 create or replace function public.vv_sos_close(p_id uuid,p_status text) returns void language plpgsql security definer set search_path='' as $$
@@ -793,6 +1119,7 @@ begin
  delete from public.vv_incident_evidence v where not v.ready and v.created_at<now()-interval '1 day' and not exists(select 1 from storage.objects where bucket_id='incident-evidence' and name=v.storage_path);
  delete from public.vv_sos_events e where created_at<now()-interval '7 days' and not exists(select 1 from public.vv_incident_evidence v join storage.objects o on o.bucket_id='incident-evidence' and o.name=v.storage_path where v.request_id=e.id);
  delete from public.vv_sos_budgets where day<current_date-30;
+ delete from public.vv_staff_enrollments where expires_at<now()-interval '30 days' or revoked_at<now()-interval '30 days';
  delete from public.vv_oversight_leases where expires_at<=now();delete from public.vv_incident_evidence_leases where expires_at<=now();
 end $$;
 
@@ -888,12 +1215,13 @@ end $$;
 -- Direct database provisioning remains the ONLY superadmin enrollment mechanism.
 -- Private tables have no client policies/grants; all returned fields are selected by scoped RPCs.
 do $$declare t text;f record;begin
- foreach t in array array['vv_operating_scopes','vv_response_scopes','vv_staff_profiles','vv_staff_memberships','vv_staff_invites','vv_volunteer_applications','vv_governance_audit','vv_oversight_leases','vv_incident_messages','vv_incident_evidence','vv_incident_evidence_grants','vv_incident_evidence_leases'] loop execute format('alter table public.%I enable row level security',t);execute format('revoke all on public.%I from public,anon,authenticated',t);end loop;
+ foreach t in array array['vv_operating_scopes','vv_response_scopes','vv_staff_profiles','vv_staff_memberships','vv_staff_invites','vv_staff_enrollments','vv_volunteer_applications','vv_governance_audit','vv_oversight_leases','vv_incident_messages','vv_incident_evidence','vv_incident_evidence_grants','vv_incident_evidence_leases'] loop execute format('alter table public.%I enable row level security',t);execute format('revoke all on public.%I from public,anon,authenticated',t);end loop;
  for f in select oid::regprocedure as sig,proname from pg_proc where pronamespace='public'::regnamespace and proname like 'vv2_%' loop
  execute format('revoke all on function %s from public,anon,authenticated',f.sig);
- if f.proname in('vv2_field_review','vv2_incident_participants','vv2_context','vv2_scopes','vv2_create_scope','vv2_preview_scope_move','vv2_update_scope','vv2_remove_scope','vv2_invite_staff','vv2_accept_staff','vv2_revoke_invite','vv2_set_staff_access','vv2_staff_availability','vv2_apply_volunteer','vv2_volunteer_profile','vv2_claim_volunteer_review','vv2_review_volunteer','vv2_approve_field_response','vv2_console','vv2_correct_application','vv2_purpose_access','vv2_set_case_scope','vv2_responder_checkin','vv2_incident_messages','vv2_send_incident_message','vv2_reserve_evidence','vv2_finish_evidence','vv2_cancel_evidence','vv2_add_evidence_link','vv2_list_evidence','vv2_open_evidence','vv2_incident_storage_allowed','vv2_prepare_incident_deletion','vv2_helper_report') then execute format('grant execute on function %s to authenticated',f.sig);end if;
+ if f.proname in('vv2_field_review','vv2_incident_participants','vv2_context','vv2_scopes','vv2_intake_areas','vv2_public_response_areas','vv2_create_scope','vv2_preview_scope_move','vv2_update_scope','vv2_remove_scope','vv2_reactivate_scope','vv2_configure_scope_intake','vv2_invite_staff','vv2_accept_staff','vv2_revoke_invite','vv2_issue_staff_enrollment','vv2_staff_enrollment_queue','vv2_staff_enrollment_link','vv2_submit_staff_enrollment','vv2_review_staff_enrollment','vv2_my_staff_enrollments','vv2_activate_staff_enrollment','vv2_revoke_staff_enrollment','vv2_set_staff_access','vv2_staff_availability','vv2_apply_volunteer','vv2_volunteer_profile','vv2_claim_volunteer_review','vv2_review_volunteer','vv2_approve_field_response','vv2_console','vv2_correct_application','vv2_purpose_access','vv2_set_case_scope','vv2_responder_checkin','vv2_incident_messages','vv2_send_incident_message','vv2_reserve_evidence','vv2_finish_evidence','vv2_cancel_evidence','vv2_add_evidence_link','vv2_list_evidence','vv2_open_evidence','vv2_incident_storage_allowed','vv2_prepare_incident_deletion','vv2_helper_report') then execute format('grant execute on function %s to authenticated',f.sig);end if;
  end loop;
- grant execute on function public.vv2_expired_media() to service_role;
+ grant execute on function public.vv2_public_response_areas() to anon,service_role;
+ grant execute on function public.vv2_expired_media(),public.vv2_note_staff_enrollment_email(uuid,uuid) to service_role;
  grant execute on function public.vv_worker_eligible(uuid,text),public.vv_worker_blocked(uuid,uuid),public.vv_sos_can_respond(uuid,uuid),public.vv_sos_cleanup() to service_role;
 end $$;
 notify pgrst,'reload schema';

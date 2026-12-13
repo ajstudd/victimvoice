@@ -24,7 +24,7 @@ export function smsAccess(
     return {
       state: "missing_app",
       message:
-        "This installed app cannot send SIM texts directly. Install the latest Android APK over this app without uninstalling. Backup SMS is a separate option.",
+        "This installed app cannot send SIM texts directly. Install the latest Android APK over this app without uninstalling. Backup SMS depends on your account and service availability.",
       openSettings: false,
       capabilities: null,
     };
@@ -32,7 +32,7 @@ export function smsAccess(
     return {
       state: "unsupported",
       message:
-        "This app cannot use SIM SMS on this device. You can use Backup SMS when signed in and connected to the internet.",
+        "This app cannot use SIM SMS on this device. Backup SMS needs sign-in, internet access and an available service.",
       openSettings: false,
       capabilities: cap,
     };
@@ -56,7 +56,7 @@ export function smsAccess(
     return {
       state: "blocked",
       message:
-        "Android has not allowed SMS access and may not show another prompt. Open app settings → Permissions → SMS. If SMS is missing or cannot be enabled, this phone or installation may restrict it; use Backup SMS instead.",
+        "Android has not allowed SMS access and may not show another prompt. Open app settings → Permissions → SMS. If SMS is missing or cannot be enabled, this phone or installation may restrict it; check whether Backup SMS is available.",
       openSettings: true,
       capabilities: cap,
     };

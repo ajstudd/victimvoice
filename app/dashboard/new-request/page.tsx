@@ -7,7 +7,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { createRequest } from "@/lib/requests";
 import { DashboardShell } from "@/components/dashboard-shell";
 import { supportRpc } from "@/lib/support";
-import type { OperatingScope } from "@/lib/workforce";
+import { searchAreas, type AreaOption } from "@/shared/area-search";
 import { TOPICS, URGENCY } from "@/shared/support-copy";
 
 export default function NewRequest() {
@@ -17,18 +17,21 @@ export default function NewRequest() {
   const [topic, setTopic] = useState("other");
   const [urgency, setUrgency] = useState("medium");
   const [scopeId, setScopeId] = useState("");
-  const [areas, setAreas] = useState<OperatingScope[]>([]);
+  const [areas, setAreas] = useState<AreaOption[]>([]);
+  const [areaQuery, setAreaQuery] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     if (!isAuthenticated) return;
     let active = true;
-    void supportRpc<OperatingScope[]>("vv2_scopes")
+    void supportRpc<AreaOption[]>("vv2_intake_areas", { p_kind: "support" })
       .then((areas) => { if (active) setAreas(areas); })
       .catch(() => { if (active) setAreas([]); });
     return () => { active = false; };
   }, [isAuthenticated]);
+
+  const matchingAreaIds = new Set(searchAreas(areas, areaQuery).map(({ id }) => id));
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -136,21 +139,24 @@ export default function NewRequest() {
           )}
         </fieldset>
 
-        <label className="vv-field-label">
-          Service area (optional)
+        <div>
+          <label className="vv-field-label" htmlFor="search-support-area">Search service areas (optional)</label>
+          <input id="search-support-area" className="vv-area-field" type="search" value={areaQuery} onChange={(e) => setAreaQuery(e.target.value)} />
+          <label className="vv-field-label" htmlFor="support-area">Select service area</label>
           <select
+            id="support-area"
             value={scopeId}
             onChange={(e) => setScopeId(e.target.value)}
-            style={{ display: "block", padding: 12, width: "100%" }}
+            className="vv-area-field"
           >
             <option value="">Not sure / another area</option>
-            {areas.map((r) => (
+            {areas.filter((r) => r.id === scopeId || matchingAreaIds.has(r.id)).map((r) => (
               <option key={r.id} value={r.id}>
-                {r.name}
+                {r.name}{r.detail ? ` · ${r.detail}` : ""}
               </option>
             ))}
           </select>
-        </label>
+        </div>
         <p>
           Assigned employees provide support here. Volunteers cannot access this
           conversation.

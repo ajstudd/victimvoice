@@ -8,6 +8,9 @@ export type OperatingScope = {
   retired_at?: string | null;
   revision?: number;
   can_delete?: boolean;
+  accept_applications?: boolean;
+  accept_volunteers?: boolean;
+  response_region?: string | null;
 };
 export type WorkforceContext = {
   role: WorkforceRole;
@@ -18,6 +21,7 @@ export type WorkforceContext = {
     role: string;
     expires_at: string;
     available_until: string | null;
+    responsibilities?: string;
   }[];
 };
 export const workforceLabel = (role: string) =>

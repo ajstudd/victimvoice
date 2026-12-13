@@ -1,4 +1,5 @@
 import type { LocalSos, SosPreferences } from "./sos-client";
+import type { SmsCapabilities } from "./sms-permission";
 import {
   validateSosContacts,
   freshSosLocation,
@@ -18,6 +19,7 @@ export function createSos(
     id: uuid(),
     createdAt: now,
     status: "active",
+    cloudRequested: false,
     preferences: { ...preferences },
     location: freshSosLocation(location),
     contacts: chosen.map((c) => ({
@@ -30,4 +32,15 @@ export function createSos(
 }
 export function hasActiveSos(event: LocalSos | undefined, now: number) {
   return event?.status === "active" && now - event.createdAt < 30 * 60000;
+}
+
+export function availableSosDelivery(
+  sim: SmsCapabilities | null,
+  allowBackup: boolean,
+  signedIn: boolean,
+  backupAvailable: boolean,
+) {
+  if (sim?.supported && sim.permission && sim.defaultSim) return "sim";
+  if (allowBackup && signedIn && backupAvailable) return "backup";
+  return null;
 }

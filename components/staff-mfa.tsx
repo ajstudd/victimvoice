@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import {
@@ -16,6 +16,7 @@ import {
 import { getSupabase } from "@/lib/supabase";
 
 export function StaffMfa({ children }: { children: ReactNode }) {
+  const codeId = useId();
   const [state, setState] = useState("checking"),
     [factor, setFactor] = useState(""),
     [secret, setSecret] = useState(""),
@@ -276,9 +277,9 @@ export function StaffMfa({ children }: { children: ReactNode }) {
                   }
                 }}
               >
-                <label htmlFor="staff-code">Six-digit authenticator code</label>
+                <label htmlFor={codeId}>Six-digit authenticator code</label>
                 <input
-                  id="staff-code"
+                  id={codeId}
                   className="auth-code"
                   required
                   inputMode="numeric"

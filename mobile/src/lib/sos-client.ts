@@ -1,3 +1,4 @@
+import type { AreaOption } from "../../../shared/area-search";
 import type { Session } from "@supabase/supabase-js";
 import type { SmsState, SosContact, SosLocation } from "../../../shared/sos";
 export type SosPreferences = {
@@ -20,13 +21,14 @@ export type LocalSos = {
     fallbackAllowed: boolean;
   })[];
   cloudCreated?: boolean;
+  cloudRequested?: boolean;
   closePending?: boolean;
   cloudError?: string;
 };
 export const defaultSosPreferences: SosPreferences = {
   alias: "",
   callback: "",
-  region: "bhopal",
+  region: "",
   relay: false,
   volunteers: false,
   police: false,
@@ -48,12 +50,18 @@ export type SosRecord = {
   offers: number;
   details_allowed: boolean;
   chat_allowed?: boolean;
+  resolution_updates?: {
+    channel: "sms" | "push";
+    contact_id: string | null;
+    status: string;
+  }[];
 };
 const url = process.env.EXPO_PUBLIC_SUPABASE_URL;
 const key = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 export async function sosRequest(
   session: Session,
   body: Record<string, unknown>,
+  timeoutMessage = "Cloud result is uncertain. Checking the same incident again will not create a new SMS request.",
 ) {
   if (!url || !key) throw Error("Cloud sending is not configured.");
   const controller = new AbortController();
@@ -77,23 +85,27 @@ export async function sosRequest(
       );
     return result;
   } catch (e) {
-    if ((e as Error).name === "AbortError")
-      throw Error(
-        "Cloud result is uncertain. Checking the same incident again will not create a new SMS request.",
-      );
+    if ((e as Error).name === "AbortError") throw Error(timeoutMessage);
     throw e;
   } finally {
     clearTimeout(timer);
   }
 }
-export async function sosCapabilities() {
-  if (!url || !key) return { relay: false, push: false };
+export type SosCapabilities = {
+  relay: boolean;
+  push: boolean;
+  regions: (AreaOption & { scope?: string })[] | null;
+};
+export async function sosCapabilities(signal?: AbortSignal): Promise<SosCapabilities> {
+  if (!url || !key) return { relay: false, push: false, regions: null };
   const result = await fetch(url + "/functions/v1/sos", {
     headers: { apikey: key },
+    signal,
   });
   if (!result.ok)
     throw Error(
       "Message availability could not be checked. You can still call your contacts or try texting from your phone.",
     );
-  return result.json() as Promise<{ relay: boolean; push: boolean }>;
+  const data = await result.json();
+  return { relay: data.relay, push: data.push, regions: Array.isArray(data.regions) ? data.regions : null };
 }

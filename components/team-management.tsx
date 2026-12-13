@@ -5,18 +5,12 @@ import { useRouter } from "next/navigation";
 import { PersonnelAccess } from "./staff-entry";
 import { StaffWorkspaceShell } from "./staff-workspace-shell";
 import { canManagePersonnel } from "@/lib/staff-routing";
-import { Copy, Check, RefreshCw, Plus } from "lucide-react";
+import { RefreshCw, Plus } from "lucide-react";
 import { getSupabase } from "@/lib/supabase";
 import { supportRpc } from "@/lib/support";
 import { StaffMfa } from "@/components/staff-mfa";
 import { AdministrativeAreas } from "./administrative-areas";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from "@/components/ui/dialog";
+import { StaffInvitations } from "./staff-invitations";
 import {
   workforceLabel,
   type WorkforceContext,
@@ -32,6 +26,7 @@ type Staff = {
   enabled: boolean;
   expires_at: string;
   sponsor_id: string;
+  responsibilities?: string;
 };
 type Application = {
   user_id: string;
@@ -141,18 +136,10 @@ function Console({
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
     [busy, setBusy] = useState(false),
-    [token, setToken] = useState(""),
-    [copied, setCopied] = useState(false),
     [review, setReview] = useState<Review | null>(null),
     [checks, setChecks] = useState<Record<string, boolean>>({}),
     [reference, setReference] = useState(""),
     [reason, setReason] = useState("");
-  const [account, setAccount] = useState(""),
-    [scope, setScope] = useState(""),
-    [name, setName] = useState(""),
-    [org, setOrg] = useState(""),
-    [inviteRef, setInviteRef] = useState(""),
-    [attested, setAttested] = useState(false);
   const [assignments, setAssignments] = useState<
     { request_id: string; accepted_at: string | null; acknowledge_by: string }[]
   >([]);
@@ -168,9 +155,6 @@ function Console({
       ]);
       setData(d);
       setScopes(s);
-      setScope((selected) =>
-        s.some((area) => area.id === selected && !area.retired_at) ? selected : "",
-      );
       setAssignments(a);
     } else {
       setData(empty);
@@ -187,7 +171,6 @@ function Console({
     const timer = setInterval(refresh, 30000);
     const hide = () => {
       setReview(null);
-      setToken("");
       if (document.hidden) {
         setData(empty);
         setContext(null);
@@ -241,41 +224,6 @@ function Console({
     );
   return (
     <>
-      <Dialog
-        open={!!token}
-        onOpenChange={(o) => {
-          if (!o) setToken("");
-        }}
-      >
-        <DialogContent className="tm-invite-dialog">
-          <DialogHeader>
-            <DialogTitle>Invitation code ready</DialogTitle>
-            <DialogDescription>
-              Send this privately to the invited person. It works once, with
-              their account, within seven days. They accept it at /join.
-            </DialogDescription>
-          </DialogHeader>
-          <code className="tm-invite-code">{token}</code>
-          <button
-            className="tm-button tm-full"
-            onClick={async () => {
-              try {
-                await navigator.clipboard.writeText(token);
-                setCopied(true);
-              } catch {
-                setError("Select the code and copy it manually.");
-              }
-            }}
-          >
-            {copied ? <Check size={17} /> : <Copy size={17} />}{" "}
-            {copied ? "Copied" : "Copy invitation code"}
-          </button>
-          <p>
-            No email or SMS has been sent. Copy the code before closing. The
-            invited person enters it at <Link href="/join">/join</Link>.
-          </p>
-        </DialogContent>
-      </Dialog>
       <div className="tm-page-heading">
         <div>
           <span className="tm-eyebrow">PEOPLE & RESPONSIBILITY</span>
@@ -307,49 +255,41 @@ function Console({
           {notice}
         </p>
       )}
-      <section className="tm-panel" style={{ padding: 20, marginBottom: 20 }}>
-        <p className="tm-eyebrow">YOUR ACCOUNT REFERENCE</p>
-        <code style={{ overflowWrap: "anywhere" }}>{user}</code>
-        <button
-          className="tm-text-button"
-          onClick={() =>
-            void navigator.clipboard
-              .writeText(user)
-              .catch(() =>
-                setError("Select the reference and copy it manually."),
-              )
-          }
-        >
-          Copy reference
-        </button>
-        {context?.memberships.map((m) => (
-          <p key={m.scope_id}>
-            {workforceLabel(m.role)} · {m.scope_name} · review due{" "}
-            {date(m.expires_at)}
-          </p>
-        ))}
-        {role === "employee" && (
-          <button
-            className="tm-button"
-            disabled={busy}
-            onClick={() =>
-              void run(
-                () =>
-                  supportRpc("vv2_staff_availability", {
-                    p_on: !context?.memberships.some(
-                      (m) =>
-                        m.available_until &&
-                        Date.parse(m.available_until) > Date.now(),
-                    ),
-                  }),
-                "Availability updated for up to four hours.",
-              )
-            }
-          >
-            Toggle availability for assignments
-          </button>
-        )}
-      </section>
+      {context.memberships.length > 0 && (
+        <section className="tm-panel" style={{ padding: 20, marginBottom: 20 }}>
+          <h2>Your areas</h2>
+          {context.memberships.map((m) => (
+            <div key={m.scope_id}>
+              <p>
+                {workforceLabel(m.role)} · {m.scope_name} · review due{" "}
+                {date(m.expires_at)}
+              </p>
+              {m.responsibilities && <p>{m.responsibilities}</p>}
+            </div>
+          ))}
+          {role === "employee" && (
+            <button
+              className="tm-button"
+              disabled={busy}
+              onClick={() =>
+                void run(
+                  () =>
+                    supportRpc("vv2_staff_availability", {
+                      p_on: !context.memberships.some(
+                        (m) =>
+                          m.available_until &&
+                          Date.parse(m.available_until) > Date.now(),
+                      ),
+                    }),
+                  "Availability updated for up to four hours.",
+                )
+              }
+            >
+              Toggle availability for assignments
+            </button>
+          )}
+        </section>
+      )}
       {["superadmin", "admin", "employee"].includes(role || "") && (
         <nav className="tm-tabs" aria-label="Team sections">
           {[
@@ -415,6 +355,7 @@ function Console({
                   {m.enabled ? "Enabled" : "Suspended"} · review due{" "}
                   {date(m.expires_at)}
                 </p>
+                {m.responsibilities && <p style={{ overflowWrap: "anywhere" }}>{m.responsibilities}</p>}
                 <button
                   className="tm-text-button"
                   disabled={busy || m.user_id === user}
@@ -439,8 +380,7 @@ function Console({
             ))
           ) : (
             <p style={{ padding: 24 }}>
-              No staff in this view yet. Invite an existing verified account to
-              get started.
+              No staff in this view yet. Send an invitation to get started.
             </p>
           )}
         </section>
@@ -462,130 +402,8 @@ function Console({
           onChange={load}
         />
       )}
-      {tab === "invites" && manager && (
-        <div className="tm-enroll-grid">
-          <section className="tm-panel" style={{ padding: 24 }}>
-            <h2>
-              Invite {role === "superadmin" ? "an area admin" : "an employee"}
-            </h2>
-            <p>
-              The person first signs in and shares their account reference.
-              Complete checks outside this form and record the reference below.
-            </p>
-            <form
-              className="tm-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void run(async () => {
-                  const code = await supportRpc<string>("vv2_invite_staff", {
-                    p_account: account.trim(),
-                    p_role: role === "superadmin" ? "admin" : "employee",
-                    p_scope: scope,
-                    p_name: name,
-                    p_organisation: org,
-                    p_reference: inviteRef,
-                    p_checks: attested,
-                  });
-                  setToken(code);
-                  setCopied(false);
-                }, "Invitation created. Copy the code in the popup.");
-              }}
-            >
-              <Field label="Verified account reference">
-                <input
-                  required
-                  value={account}
-                  onChange={(e) => setAccount(e.target.value)}
-                />
-              </Field>
-              <Field label="Service area">
-                <select
-                  required
-                  value={scope}
-                  onChange={(e) => setScope(e.target.value)}
-                >
-                  <option value="">Choose an area</option>
-                  {scopes.filter((area) => !area.retired_at).map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} · {s.kind}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Work display name">
-                <input
-                  required
-                  maxLength={80}
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </Field>
-              <Field label="Organisation">
-                <input
-                  required
-                  maxLength={120}
-                  value={org}
-                  onChange={(e) => setOrg(e.target.value)}
-                />
-              </Field>
-              <Field label="Review record reference">
-                <input
-                  required
-                  minLength={5}
-                  maxLength={300}
-                  value={inviteRef}
-                  onChange={(e) => setInviteRef(e.target.value)}
-                />
-              </Field>
-              <label className="tm-check">
-                <input
-                  type="checkbox"
-                  required
-                  checked={attested}
-                  onChange={(e) => setAttested(e.target.checked)}
-                />
-                I completed identity, reference, interview, training and
-                confidentiality checks and can provide the review record.
-              </label>
-              <button className="tm-button" disabled={busy}>
-                Create personal invitation
-              </button>
-            </form>
-          </section>
-          <section className="tm-panel" style={{ padding: 24 }}>
-            <h2>Outstanding invitations</h2>
-            {data.invites.length ? (
-              data.invites.map((i) => (
-                <article key={i.id} style={{ padding: "16px 0" }}>
-                  <strong>{i.display_name}</strong>
-                  <p>
-                    {workforceLabel(i.role)} ·{" "}
-                    {scopes.find((s) => s.id === i.scope_id)?.name ||
-                      i.scope_id}{" "}
-                    · expires {date(i.expires_at)}
-                  </p>
-                  <button
-                    className="tm-text-button"
-                    disabled={busy}
-                    onClick={() =>
-                      void run(() =>
-                        supportRpc("vv2_revoke_invite", {
-                          p_id: i.id,
-                          p_reason:
-                            "Inviter cancelled the outstanding invitation",
-                        }),
-                      )
-                    }
-                  >
-                    Revoke invitation
-                  </button>
-                </article>
-              ))
-            ) : (
-              <p>No outstanding invitations.</p>
-            )}
-          </section>
-        </div>
+      {tab === "invites" && (role === "superadmin" || role === "admin") && (
+        <StaffInvitations role={role} scopes={scopes} legacy={data.invites} />
       )}
       {tab === "applications" && (
         <section className="tm-panel" style={{ padding: 24 }}>
