@@ -709,9 +709,6 @@
   margin: 0;
 }
 .tm-invite-dialog {
-  --tm-ink: #30253d;
-  --tm-green: #286957;
-  --tm-line: #e7e3e9;
   background: #fff !important;
   color: #30253d !important;
   padding: 32px !important;

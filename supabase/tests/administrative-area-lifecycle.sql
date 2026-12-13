@@ -12,6 +12,7 @@ insert into public.admin_users values('00000000-0000-0000-0000-000000000401');
 set local role authenticated;
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000401',true);
 select set_config('request.jwt.claims','{"aal":"aal2"}',true);
+select public.qa_denied($q$select public.vv2_update_scope('india','Fictional country name','country',null,1)$q$);
 select public.vv2_create_scope('Fictional district','district','odisha') as district \gset
 select public.vv2_create_scope('Fictional service area','service_area',:'district') as custom \gset
 select public.vv2_create_scope('Unused draft','service_area','odisha') as draft \gset

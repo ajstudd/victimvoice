@@ -329,6 +329,7 @@ declare area public.vv_operating_scopes; changes jsonb;
 begin
  area := public.vv2_area_for_change(p_scope,p_revision);
  if area.retired_at is not null then raise exception 'This area is retired'; end if;
+ if area.id='india' then raise exception 'The India country root cannot be edited'; end if;
  if area.parent_id is null and (p_parent is not null or p_kind is distinct from area.kind) then
    raise exception 'The root area can only be renamed';
  end if;

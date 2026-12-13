@@ -159,11 +159,13 @@ export function AdministrativeAreas({
         <ul className="tm-area-list">
           {visible.map((area) => {
             const path = paths.get(area.id)?.map((item) => item.name).join(" / ");
+            const isIndiaRoot = area.id === "india";
             const activeChildren = areas.some(
               (child) => child.parent_id === area.id && !child.retired_at,
             );
-            const typeLabel =
-              area.kind === "country" ? "Country" : areaTypes[area.kind] ?? area.kind;
+            const typeLabel = area.kind === "country"
+              ? (isIndiaRoot ? "Country root" : "Country")
+              : areaTypes[area.kind] ?? area.kind;
             return (
               <li key={area.id}>
                 <div>
@@ -178,7 +180,7 @@ export function AdministrativeAreas({
                 </div>
                 {canManage && (
                   <div className="tm-actions">
-                    {!area.retired_at && (
+                    {!isIndiaRoot && !area.retired_at && (
                       <button
                         className="tm-text-button"
                         aria-label={`Edit ${area.name}`}
