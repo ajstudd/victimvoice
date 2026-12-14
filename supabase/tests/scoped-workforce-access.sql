@@ -139,8 +139,8 @@ select public.vv_set_evidence_grant('20000000-0000-0000-0000-000000000102','0000
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000105',true);
 select public.qa_assert(public.vv_open_evidence('20000000-0000-0000-0000-000000000101')->>'url'='https://example.test/private','Owner-selected file accessible');
 select public.vv_open_evidence('20000000-0000-0000-0000-000000000102');
-select set_config('storage.operation','object.get_authenticated',true);
-select public.qa_assert(exists(select 1 from storage.objects where bucket_id='case-evidence' and name='case-switch/example.png'),'Employee can download granted file through authenticated Storage');
+select set_config('storage.operation','object.get_authenticated_info',true);
+select public.qa_assert(exists(select 1 from storage.objects where bucket_id='case-evidence' and name='case-switch/example.png'),'Hosted Storage can look up a staff file with an active lease');
 select public.qa_denied($q$select public.vv_set_case_staff_media('10000000-0000-0000-0000-000000000101',false)$q$);
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000101',true);
 select public.vv_set_case_staff_media('10000000-0000-0000-0000-000000000101',false);
@@ -225,6 +225,8 @@ select set_config('storage.operation','object.get_authenticated',true);
 select public.qa_assert(not exists(select 1 from storage.objects where bucket_id='incident-evidence'),'Cannot bypass audited open through Storage');
 select public.vv2_open_evidence((current_setting('qa.file')::jsonb->>'id')::uuid);
 select public.qa_assert(exists(select 1 from storage.objects where bucket_id='incident-evidence'),'Current named participant can download through a short lease');
+select set_config('storage.operation','object.get_authenticated_info',true);
+select public.qa_assert(exists(select 1 from storage.objects where bucket_id='incident-evidence'),'Hosted Storage can look up incident media with an active lease');
 select set_config('storage.operation','object.sign',true);
 select public.qa_assert(not exists(select 1 from storage.objects where bucket_id='incident-evidence'),'No permanent signed media URL');
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000102',true);
@@ -253,6 +255,41 @@ select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000103'
 select public.qa_denied(format('select public.vv_review_report(%L,%L,%L)',current_setting('qa.self_report'),'closed','Attempt to close my own complaint'));
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000102',true);
 select public.vv_review_report(current_setting('qa.self_report')::uuid,'reviewing','Independent superadmin is investigating the complaint');
+-- Verified employees can triage a case from the shared queue without inheriting scoped access.
+reset role;
+insert into public.support_requests(id,user_id,user_address,accused_name,accused_address,harassment_type,severity_level,description,scope_id)
+values('10000000-0000-0000-0000-000000000103','00000000-0000-0000-0000-000000000101',
+ 'private','private','private','other','high','Fictional unrouted conversation',null);
+set local role authenticated;
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000108',true);
+select public.qa_denied($q$select public.vv2_case_routing_areas('10000000-0000-0000-0000-000000000103')$q$);
+select public.qa_denied($q$select public.vv2_set_case_scope('10000000-0000-0000-0000-000000000103','bhubaneswar','Unverified volunteer tries to route the case')$q$);
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000106',true);
+select set_config('request.jwt.claims','{"aal":"aal1"}',true);
+select public.qa_denied($q$select public.vv_list_cases()$q$);
+select set_config('request.jwt.claims','{"aal":"aal2"}',true);
+select public.qa_assert(public.vv_list_cases() @> '[{"id":"10000000-0000-0000-0000-000000000103","description":"Awaiting service area"}]'::jsonb,
+ 'Verified employee can find an unrouted case in the shared queue');
+select public.qa_denied($q$select public.vv_open_case('10000000-0000-0000-0000-000000000103')$q$);
+select public.vv2_purpose_access('10000000-0000-0000-0000-000000000103','case','Review the request to identify the correct service area');
+select public.qa_assert(public.vv_can_work_case('10000000-0000-0000-0000-000000000103'),'Audited triage opens the unrouted case');
+select public.qa_assert(public.vv2_case_routing_areas('10000000-0000-0000-0000-000000000103') @> '[{"id":"bhubaneswar"}]'::jsonb,'Eligible triage can see active destinations');
+select public.qa_denied($q$select public.vv_assign_case('10000000-0000-0000-0000-000000000103','00000000-0000-0000-0000-000000000106')$q$);
+select public.vv2_set_case_scope('10000000-0000-0000-0000-000000000103','bhubaneswar','Route the case to the local Odisha team');
+select public.qa_assert(public.vv_list_cases()='[]'::jsonb,'Routing removes shared access before an employee is assigned');
+select public.qa_denied($q$select public.vv2_set_case_scope('10000000-0000-0000-0000-000000000103','bhopal','Cannot reroute a case after triage access ends')$q$);
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000104',true);
+select public.vv2_purpose_access('10000000-0000-0000-0000-000000000103','case','Open the newly routed case to assign an employee');
+select public.qa_assert(public.vv2_case_assignees('10000000-0000-0000-0000-000000000103') @> '[{"user_id":"00000000-0000-0000-0000-000000000106","available_until":null}]'::jsonb,
+ 'Employees matching the area appear even while away');
+select public.qa_denied($q$select public.vv_assign_case('10000000-0000-0000-0000-000000000103','00000000-0000-0000-0000-000000000105')$q$);
+select public.vv_assign_case('10000000-0000-0000-0000-000000000103','00000000-0000-0000-0000-000000000106');
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000106',true);
+select public.qa_assert((public.vv_my_assignments()->0->>'acknowledge_by')::timestamptz>=now()+interval '23 hours',
+ 'An away employee has time to acknowledge later');
+select public.vv_accept_case('10000000-0000-0000-0000-000000000103',true);
+select public.vv2_set_case_scope('10000000-0000-0000-0000-000000000103','bhopal','Correct the service area after the user clarified their location');
+select public.qa_assert(not public.vv_can_work_case('10000000-0000-0000-0000-000000000103'),'A handover withdraws the old assignment');
 -- Scope/role/evidence expiry is effective against a still-valid old JWT.
 reset role;
 update public.vv_staff_memberships set expires_at=now()-interval '1 second' where user_id='00000000-0000-0000-0000-000000000105';

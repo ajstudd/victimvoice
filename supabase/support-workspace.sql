@@ -329,7 +329,9 @@ create policy vv_evidence_upload on storage.objects for insert to authenticated
 drop policy if exists vv_evidence_read on storage.objects;
 create policy vv_evidence_read on storage.objects for select to authenticated
  using(bucket_id='case-evidence' and (
- (storage.allow_only_operation('object.get_authenticated') and public.vv_evidence_storage_allowed(name,'read')) or
+ -- Hosted Storage checks object metadata before serving authenticated file bytes.
+ ((storage.allow_only_operation('object.get_authenticated') or storage.allow_only_operation('object.get_authenticated_info'))
+  and public.vv_evidence_storage_allowed(name,'read')) or
  ((storage.allow_only_operation('object.delete') or storage.allow_only_operation('object.delete_many')) and public.vv_evidence_storage_allowed(name,'cleanup'))));
 drop policy if exists vv_evidence_cleanup on storage.objects;
 create policy vv_evidence_cleanup on storage.objects for delete to authenticated

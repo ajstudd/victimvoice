@@ -791,8 +791,34 @@ begin
  perform public.vv2_log('volunteer_correction_submitted',a.scope_id,auth.uid(),p_note);
 end $$;
 create or replace function public.vv2_case_manager(p_request uuid) returns boolean language sql stable security definer set search_path='' as $$
- select exists(select 1 from public.support_requests where id=p_request and (public.vv2_manage_scope(scope_id) or (scope_id is null and public.vv_staff_mfa() and public.vv2_superadmin())));
+ select exists(select 1 from public.support_requests where id=p_request
+   and (public.vv2_manage_scope(scope_id) or
+     (scope_id is null and status not in ('closed','resolved') and public.vv_staff_mfa() and public.vv2_role()='admin')));
 $$;
+
+create or replace function public.vv2_can_triage_unassigned(p_request uuid)
+returns boolean language sql stable security definer set search_path='' as $$
+ select public.vv_staff_mfa() and public.vv2_role() in ('superadmin','admin','employee')
+   and exists(select 1 from public.support_requests r where r.id=p_request and r.scope_id is null
+     and r.status not in ('closed','resolved') and not public.vv_worker_blocked(r.user_id,auth.uid()));
+$$;
+
+create or replace function public.vv2_case_routing_areas(p_request uuid)
+returns jsonb language plpgsql stable security definer set search_path='' as $$
+begin
+ if not (public.vv2_can_triage_unassigned(p_request) or public.vv_can_work_case(p_request)) then
+   raise exception 'Open the case before changing its area' using errcode='42501';
+ end if;
+ return (select coalesce(jsonb_agg(jsonb_build_object('id',s.id,'name',s.name,'detail',
+   (select string_agg(a.name,' / ' order by path.depth desc)
+    from unnest(public.vv2_scope_path(s.id)) with ordinality as path(id,depth)
+    join public.vv_operating_scopes a on a.id=path.id where path.depth>1)
+ ) order by s.name,s.id),'[]') from public.vv_operating_scopes s
+ where s.retired_at is null
+   and (s.parent_id is not null or public.vv2_superadmin()
+     or exists(select 1 from public.vv_staff_memberships m where m.role='employee' and m.scope_id=s.id
+       and m.enabled and m.expires_at>now() and public.vv2_staff_valid(m.user_id,'employee',s.id))));
+end $$;
 create or replace function public.vv2_incident_manager(p_event uuid) returns boolean language sql stable security definer set search_path='' as $$
  select exists(select 1 from public.vv_sos_events e left join public.vv_response_scopes s on s.region_id=e.region_id where e.id=p_event and (public.vv2_manage_scope(s.scope_id) or (s.scope_id is null and public.vv_staff_mfa() and public.vv2_superadmin())));
 $$;
@@ -800,7 +826,11 @@ create or replace function public.vv2_purpose_access(p_id uuid,p_kind text,p_rea
 declare sid text;owner uuid;
 begin
  if length(btrim(coalesce(p_reason,''))) not between 15 and 500 then raise exception 'Explain why access is needed (15–500 characters)';end if;
- if p_kind='case' and public.vv2_case_manager(p_id) then select scope_id,user_id into sid,owner from public.support_requests where id=p_id;
+ if p_kind='case' then
+   select scope_id,user_id into sid,owner from public.support_requests where id=p_id for share;
+   if not found or not (public.vv2_case_manager(p_id) or public.vv2_can_triage_unassigned(p_id)) then
+     raise exception 'Access denied for this area';
+   end if;
  elsif p_kind='incident' and public.vv2_incident_manager(p_id) then select s.scope_id,e.user_id into sid,owner from public.vv_sos_events e left join public.vv_response_scopes s on s.region_id=e.region_id where e.id=p_id;
  else raise exception 'Access denied for this area';end if;
  if public.vv_worker_blocked(owner,auth.uid()) then raise exception 'The owner has blocked this account. Another authorized coordinator must handle this request';end if;
@@ -809,18 +839,24 @@ begin
  perform public.vv2_log('purpose_access_opened',sid,null,p_reason,jsonb_build_object('kind',p_kind),case when p_kind='case' then p_id end,case when p_kind='incident' then p_id end);
 end $$;
 create or replace function public.vv2_set_case_scope(p_request uuid,p_scope text,p_reason text) returns void language plpgsql security definer set search_path='' as $$
-declare old_scope text;
+declare r public.support_requests;
 begin
- select scope_id into old_scope from public.support_requests where id=p_request for update;
- if not found or not public.vv_staff_mfa() or not public.vv2_superadmin() then raise exception 'Superadmin triage required for area assignment or handover';end if;
+ select * into r from public.support_requests where id=p_request for update;
+ if not found or not public.vv_staff_mfa() or public.vv_worker_blocked(r.user_id,auth.uid())
+   or not (public.vv2_superadmin() or public.vv2_can_triage_unassigned(p_request) or public.vv_can_work_case(p_request)) then
+   raise exception 'Verified case access is required to assign or change its area' using errcode='42501';
+ end if;
+ if length(btrim(coalesce(p_reason,''))) not between 15 and 500 then
+   raise exception 'Record a reason for changing the area (15–500 characters)';
+ end if;
  perform public.vv2_require_active_scope(p_scope);
- if length(btrim(coalesce(p_reason,'')))<15 then raise exception 'Choose a service area and record the handover reason';end if;
+ if r.scope_id is not distinct from p_scope then return;end if;
  update public.support_requests set scope_id=p_scope where id=p_request;
  update public.vv_case_assignments set active=false where request_id=p_request;
  delete from public.vv_oversight_leases where kind='case' and resource_id=p_request;
  delete from public.vv_evidence_grants where evidence_id in(select id from public.vv_case_evidence where request_id=p_request);
  delete from public.vv_evidence_leases where evidence_id in(select id from public.vv_case_evidence where request_id=p_request);
- perform public.vv2_log('case_area_assigned',p_scope,null,p_reason,jsonb_build_object('previous_scope',old_scope),p_request);
+ perform public.vv2_log('case_area_assigned',p_scope,null,p_reason,jsonb_build_object('previous_scope',r.scope_id),p_request);
 end $$;
 create or replace function public.vv_staff_role() returns text language sql stable security definer set search_path='' as $$select case public.vv2_role() when 'superadmin' then 'admin' when 'admin' then 'admin' when 'employee' then 'case_worker' else 'none' end$$;
 create or replace function public.vv_actor_name() returns text language sql stable security definer set search_path='' as $$select public.vv2_name()$$;
@@ -829,7 +865,7 @@ create or replace function public.vv_worker_eligible(p_user uuid,p_role text def
 $$;
 create or replace function public.vv_can_work_case(p_request_id uuid) returns boolean language sql stable security definer set search_path='' as $$
  select public.vv_staff_mfa() and exists(select 1 from public.support_requests r where id=p_request_id and not public.vv_worker_blocked(r.user_id,auth.uid()) and (
- (public.vv2_case_manager(r.id) and exists(select 1 from public.vv_oversight_leases where user_id=auth.uid() and kind='case' and resource_id=r.id and expires_at>now()))
+ ((public.vv2_case_manager(r.id) or public.vv2_can_triage_unassigned(r.id)) and exists(select 1 from public.vv_oversight_leases where user_id=auth.uid() and kind='case' and resource_id=r.id and expires_at>now()))
  or (r.status not in('closed','resolved') and public.vv2_employee_scope(r.scope_id) and exists(select 1 from public.vv_case_assignments a where a.request_id=r.id and a.user_id=auth.uid() and a.active and a.accepted_at is not null and a.conflict_clear and a.expires_at>now()))));
 $$;
 drop policy if exists read_requests on public.support_requests;
@@ -839,8 +875,8 @@ drop policy if exists admin_update_status on public.support_requests;
 create or replace function public.vv_list_cases(p_page integer default 0,p_status text default '',p_search text default '') returns jsonb language plpgsql security definer set search_path='' as $$
 begin
  if not public.vv_staff_mfa() or public.vv_staff_role()='none' then raise exception 'Verified support access required';end if;
- return(select coalesce(jsonb_agg(q),'[]') from(select r.id,case when public.vv_can_work_case(r.id) then left(r.description,180) else 'Private request · record a purpose to open' end as description,r.status,r.harassment_type,r.severity_level,r.created_at,r.scope_id,false as allow_volunteer_support,(select count(*) from public.comments c where c.request_id=r.id) as message_count,(select count(*) from public.vv_case_evidence e where e.request_id=r.id and e.ready and public.vv_can_view_evidence(e.id)) as evidence_count from public.support_requests r
- where (public.vv2_case_manager(r.id) or public.vv_can_work_case(r.id)) and (p_status='' or r.status=p_status) and (p_search='' or r.id::text ilike '%'||left(p_search,80)||'%' or (public.vv_can_work_case(r.id) and r.description ilike '%'||left(p_search,80)||'%')) order by case r.severity_level when 'critical' then 0 when 'high' then 1 else 2 end,r.created_at limit 25 offset greatest(0,least(p_page,10000))*25) q);
+ return(select coalesce(jsonb_agg(q),'[]') from(select r.id,case when public.vv_can_work_case(r.id) then left(r.description,180) when r.scope_id is null then 'Awaiting service area' else 'Private request · record a purpose to open' end as description,r.status,r.harassment_type,r.severity_level,r.created_at,r.scope_id,false as allow_volunteer_support,case when r.scope_id is null and not public.vv_can_work_case(r.id) then 0 else (select count(*) from public.comments c where c.request_id=r.id) end as message_count,(select count(*) from public.vv_case_evidence e where e.request_id=r.id and e.ready and public.vv_can_view_evidence(e.id)) as evidence_count from public.support_requests r
+ where (public.vv2_case_manager(r.id) or public.vv2_can_triage_unassigned(r.id) or public.vv_can_work_case(r.id)) and not public.vv_worker_blocked(r.user_id,auth.uid()) and (p_status='' or r.status=p_status) and (p_search='' or r.id::text ilike '%'||left(p_search,80)||'%' or (public.vv_can_work_case(r.id) and r.description ilike '%'||left(p_search,80)||'%')) order by case r.severity_level when 'critical' then 0 when 'high' then 1 else 2 end,r.created_at limit 25 offset greatest(0,least(p_page,10000))*25) q);
 end $$;
 create or replace function public.vv_open_case(p_request_id uuid) returns jsonb language plpgsql security definer set search_path='' as $$
 declare result jsonb;
@@ -849,7 +885,10 @@ begin
  select jsonb_build_object('id',r.id,'description',r.description,'status',r.status,'harassment_type',r.harassment_type,'severity_level',r.severity_level,'created_at',r.created_at,'scope_id',r.scope_id,'allow_volunteer_support',false,'staff_media_allowed',r.staff_media_allowed,
  'team',(select coalesce(jsonb_agg(t),'[]') from(
  select a.user_id,p.display_name,'employee'::text as role,p.organisation,a.accepted_at from public.vv_case_assignments a join public.vv_staff_profiles p using(user_id) where a.request_id=r.id and a.active and a.expires_at>now() and (a.accepted_at is not null or a.acknowledge_by>now()) and public.vv2_staff_valid(a.user_id,'employee',r.scope_id) and not public.vv_worker_blocked(r.user_id,a.user_id)
- union select l.user_id,public.vv2_name(l.user_id),'oversight','Staff coordinator',now() from public.vv_oversight_leases l where l.kind='case' and l.resource_id=r.id and l.expires_at>now() and (public.vv2_superadmin(l.user_id) or public.vv2_staff_valid(l.user_id,'admin',r.scope_id)) and not public.vv_worker_blocked(r.user_id,l.user_id)) t)) into result from public.support_requests r where id=p_request_id;
+ union select l.user_id,public.vv2_name(l.user_id),'oversight','Staff coordinator',now() from public.vv_oversight_leases l where l.kind='case' and l.resource_id=r.id and l.expires_at>now() and (public.vv2_superadmin(l.user_id) or public.vv2_staff_valid(l.user_id,'admin',r.scope_id)
+   or (r.scope_id is null and r.status not in ('closed','resolved') and exists(
+     select 1 from public.vv_staff_memberships m where m.user_id=l.user_id and m.role='admin' and m.enabled
+       and public.vv2_staff_valid(l.user_id,'admin',m.scope_id)))) and not public.vv_worker_blocked(r.user_id,l.user_id)) t)) into result from public.support_requests r where id=p_request_id;
  if public.vv_can_work_case(p_request_id) then perform public.vv_log_case(p_request_id,'case_opened');end if;return result;
 end $$;
 create or replace function public.vv_list_staff() returns jsonb language plpgsql stable security definer set search_path='' as $$
@@ -857,18 +896,50 @@ begin
  if not public.vv_staff_mfa() or public.vv2_role() not in('superadmin','admin') then raise exception 'Area management access required';end if;
  return(select coalesce(jsonb_agg(q),'[]') from(select m.user_id,p.display_name,m.enabled,'case_worker'::text as role,p.organisation,p.languages,p.skills,m.available_until,m.scope_id from public.vv_staff_memberships m join public.vv_staff_profiles p using(user_id) where m.role='employee' and public.vv2_staff_valid(m.user_id,'employee',m.scope_id) and public.vv2_manage_scope(m.scope_id)) q);
 end $$;
-create or replace function public.vv_assign_case(p_request_id uuid,p_user_id uuid,p_active boolean default true) returns void language plpgsql security definer set search_path='' as $$
+create or replace function public.vv2_case_assignees(p_request uuid)
+returns jsonb language plpgsql stable security definer set search_path='' as $$
 declare r public.support_requests;
 begin
+ select * into r from public.support_requests where id=p_request;
+ if not found or not public.vv2_case_manager(p_request) or not public.vv_can_work_case(p_request) then
+   raise exception 'Open the case as an area manager to assign staff' using errcode='42501';
+ end if;
+ if r.scope_id is null or r.status in ('closed','resolved') then return '[]'::jsonb;end if;
+ return (select coalesce(jsonb_agg(jsonb_build_object('user_id',p.user_id,'display_name',p.display_name,
+   'available_until',staff.available_until) order by (staff.available_until>now()) desc nulls last,p.display_name,p.user_id),'[]')
+ from public.vv_staff_profiles p
+ join lateral (
+   select max(m.available_until) as available_until from public.vv_staff_memberships m
+   where m.user_id=p.user_id and m.role='employee' and m.enabled and m.expires_at>now()
+     and public.vv2_scope_within(r.scope_id,m.scope_id)
+     and public.vv2_staff_valid(m.user_id,'employee',m.scope_id)
+   having count(*)>0
+ ) staff on true
+ where not public.vv_worker_blocked(r.user_id,p.user_id)
+   and (select count(*) from public.vv_case_assignments a where a.user_id=p.user_id and a.active
+     and a.expires_at>now() and (a.accepted_at is not null or a.acknowledge_by>now()))<5);
+end $$;
+
+create or replace function public.vv_assign_case(p_request_id uuid,p_user_id uuid,p_active boolean default true) returns void language plpgsql security definer set search_path='' as $$
+declare r public.support_requests; acknowledge_until timestamptz:=now()+interval '15 minutes';
+begin
  select * into r from public.support_requests where id=p_request_id for update;
- if not found or not public.vv2_case_manager(r.id) then raise exception 'Area manager required';end if;
+ if not found or not public.vv2_case_manager(r.id) or not public.vv_can_work_case(r.id) then raise exception 'Open the case as an area manager to assign staff';end if;
  if p_active then
- if r.status in('closed','resolved') or not public.vv2_staff_valid(p_user_id,'employee',r.scope_id) or not exists(select 1 from public.vv_staff_memberships m where user_id=p_user_id and role='employee' and public.vv2_scope_within(r.scope_id,m.scope_id) and enabled and expires_at>now() and available_until>now()) then raise exception 'Choose a current, available employee in this case’s area';end if;
+ if r.scope_id is null then raise exception 'Choose a service area before assigning an employee';end if;
+ if r.status in('closed','resolved') or not public.vv2_staff_valid(p_user_id,'employee',r.scope_id) then raise exception 'Choose an eligible employee who covers this case’s area';end if;
+ if not exists(select 1 from public.vv_staff_memberships m where m.user_id=p_user_id and m.role='employee'
+   and m.enabled and m.expires_at>now() and m.available_until>now() and public.vv2_scope_within(r.scope_id,m.scope_id)
+   and public.vv2_staff_valid(m.user_id,'employee',m.scope_id)) then
+   acknowledge_until:=now()+interval '24 hours';
+ end if;
  if public.vv_worker_blocked(r.user_id,p_user_id) then raise exception 'This owner has blocked that employee';end if;
  perform 1 from public.vv_staff_profiles where user_id=p_user_id for update;
+ if exists(select 1 from public.vv_case_assignments where request_id=p_request_id and user_id=p_user_id
+   and active and expires_at>now() and (accepted_at is not null or acknowledge_by>now())) then return;end if;
  if (select count(*) from public.vv_case_assignments where user_id=p_user_id and active and expires_at>now() and (accepted_at is not null or acknowledge_by>now()))>=5 then raise exception 'Employee has reached the five-case workload limit';end if;
  end if;
- insert into public.vv_case_assignments(request_id,user_id,assigned_by,active,accepted_at,acknowledge_by,expires_at,conflict_clear) values(p_request_id,p_user_id,auth.uid(),p_active,null,now()+interval '15 minutes',now()+interval '7 days',false) on conflict(request_id,user_id) do update set active=p_active,assigned_by=auth.uid(),assigned_at=now(),accepted_at=null,acknowledge_by=excluded.acknowledge_by,expires_at=excluded.expires_at,conflict_clear=false;
+ insert into public.vv_case_assignments(request_id,user_id,assigned_by,active,accepted_at,acknowledge_by,expires_at,conflict_clear) values(p_request_id,p_user_id,auth.uid(),p_active,null,acknowledge_until,now()+interval '7 days',false) on conflict(request_id,user_id) do update set active=p_active,assigned_by=auth.uid(),assigned_at=now(),accepted_at=null,acknowledge_by=excluded.acknowledge_by,expires_at=excluded.expires_at,conflict_clear=false;
  delete from public.vv_evidence_grants where worker_id=p_user_id and evidence_id in(select id from public.vv_case_evidence where request_id=p_request_id);
  perform public.vv2_log(case when p_active then 'employee_case_assigned' else 'employee_case_removed' end,r.scope_id,p_user_id,'Assignment updated','{}',p_request_id);
 end $$;
@@ -915,7 +986,10 @@ begin
  if not found then raise exception 'Only the case owner can share this evidence';end if;
  if p_allowed then
  if not r.staff_media_allowed then raise exception 'Turn on staff media access for this chat first';end if;
- if public.vv_worker_blocked(auth.uid(),p_worker) or not ((public.vv2_staff_valid(p_worker,'employee',r.scope_id) and exists(select 1 from public.vv_case_assignments where request_id=r.id and user_id=p_worker and active and accepted_at is not null and expires_at>now())) or ((public.vv2_superadmin(p_worker) or public.vv2_staff_valid(p_worker,'admin',r.scope_id)) and exists(select 1 from public.vv_oversight_leases where user_id=p_worker and resource_id=r.id and kind='case' and expires_at>now()))) then raise exception 'Choose a current employee or coordinator shown in your case team';end if;
+ if public.vv_worker_blocked(auth.uid(),p_worker) or not ((public.vv2_staff_valid(p_worker,'employee',r.scope_id) and exists(select 1 from public.vv_case_assignments where request_id=r.id and user_id=p_worker and active and accepted_at is not null and expires_at>now())) or ((public.vv2_superadmin(p_worker) or public.vv2_staff_valid(p_worker,'admin',r.scope_id)
+   or (r.scope_id is null and r.status not in ('closed','resolved') and exists(
+     select 1 from public.vv_staff_memberships m where m.user_id=p_worker and m.role='admin' and m.enabled
+       and public.vv2_staff_valid(p_worker,'admin',m.scope_id)))) and exists(select 1 from public.vv_oversight_leases where user_id=p_worker and resource_id=r.id and kind='case' and expires_at>now()))) then raise exception 'Choose a current employee or coordinator shown in your case team';end if;
  insert into public.vv_evidence_grants values(p_evidence,p_worker,auth.uid(),now()+interval '7 days') on conflict(evidence_id,worker_id) do update set expires_at=excluded.expires_at;
  else delete from public.vv_evidence_grants where evidence_id=p_evidence and worker_id=p_worker;delete from public.vv_evidence_leases where evidence_id=p_evidence and user_id=p_worker;end if;
  perform public.vv_log_case(r.id,case when p_allowed then 'evidence_access_given' else 'evidence_access_removed' end,p_worker);
@@ -1122,7 +1196,12 @@ insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types) s
 drop policy if exists vv_incident_upload on storage.objects;
 create policy vv_incident_upload on storage.objects for insert to authenticated with check(bucket_id='incident-evidence' and public.vv2_incident_storage_allowed(name,'upload'));
 drop policy if exists vv_incident_read on storage.objects;
-create policy vv_incident_read on storage.objects for select to authenticated using(bucket_id='incident-evidence' and ((storage.allow_only_operation('object.get_authenticated') and public.vv2_incident_storage_allowed(name,'read')) or ((storage.allow_only_operation('object.delete') or storage.allow_only_operation('object.delete_many')) and public.vv2_incident_storage_allowed(name,'cleanup'))));
+create policy vv_incident_read on storage.objects for select to authenticated
+ using(bucket_id='incident-evidence' and (
+ ((storage.allow_only_operation('object.get_authenticated') or storage.allow_only_operation('object.get_authenticated_info'))
+  and public.vv2_incident_storage_allowed(name,'read')) or
+ ((storage.allow_only_operation('object.delete') or storage.allow_only_operation('object.delete_many'))
+  and public.vv2_incident_storage_allowed(name,'cleanup'))));
 drop policy if exists vv_incident_cleanup on storage.objects;
 create policy vv_incident_cleanup on storage.objects for delete to authenticated using(bucket_id='incident-evidence' and public.vv2_incident_storage_allowed(name,'cleanup'));
 create or replace function public.vv2_prepare_incident_deletion() returns jsonb language plpgsql security definer set search_path='' as $$
@@ -1243,7 +1322,7 @@ do $$declare t text;f record;begin
  foreach t in array array['vv_operating_scopes','vv_response_scopes','vv_staff_profiles','vv_staff_memberships','vv_staff_invites','vv_staff_enrollments','vv_volunteer_applications','vv_governance_audit','vv_oversight_leases','vv_incident_messages','vv_incident_evidence','vv_incident_evidence_grants','vv_incident_evidence_leases'] loop execute format('alter table public.%I enable row level security',t);execute format('revoke all on public.%I from public,anon,authenticated',t);end loop;
  for f in select oid::regprocedure as sig,proname from pg_proc where pronamespace='public'::regnamespace and proname like 'vv2_%' loop
  execute format('revoke all on function %s from public,anon,authenticated',f.sig);
- if f.proname in('vv2_field_review','vv2_incident_participants','vv2_context','vv2_scopes','vv2_intake_areas','vv2_public_response_areas','vv2_create_scope','vv2_preview_scope_move','vv2_update_scope','vv2_remove_scope','vv2_reactivate_scope','vv2_configure_scope_intake','vv2_invite_staff','vv2_accept_staff','vv2_revoke_invite','vv2_issue_staff_enrollment','vv2_staff_enrollment_queue','vv2_staff_enrollment_link','vv2_submit_staff_enrollment','vv2_review_staff_enrollment','vv2_my_staff_enrollments','vv2_activate_staff_enrollment','vv2_revoke_staff_enrollment','vv2_set_staff_access','vv2_staff_availability','vv2_apply_volunteer','vv2_volunteer_profile','vv2_claim_volunteer_review','vv2_review_volunteer','vv2_approve_field_response','vv2_console','vv2_correct_application','vv2_purpose_access','vv2_set_case_scope','vv2_responder_checkin','vv2_incident_messages','vv2_send_incident_message','vv2_reserve_evidence','vv2_finish_evidence','vv2_cancel_evidence','vv2_add_evidence_link','vv2_list_evidence','vv2_open_evidence','vv2_incident_storage_allowed','vv2_prepare_incident_deletion','vv2_helper_report') then execute format('grant execute on function %s to authenticated',f.sig);end if;
+ if f.proname in('vv2_field_review','vv2_incident_participants','vv2_context','vv2_scopes','vv2_intake_areas','vv2_public_response_areas','vv2_create_scope','vv2_preview_scope_move','vv2_update_scope','vv2_remove_scope','vv2_reactivate_scope','vv2_configure_scope_intake','vv2_invite_staff','vv2_accept_staff','vv2_revoke_invite','vv2_issue_staff_enrollment','vv2_staff_enrollment_queue','vv2_staff_enrollment_link','vv2_submit_staff_enrollment','vv2_review_staff_enrollment','vv2_my_staff_enrollments','vv2_activate_staff_enrollment','vv2_revoke_staff_enrollment','vv2_set_staff_access','vv2_staff_availability','vv2_apply_volunteer','vv2_volunteer_profile','vv2_claim_volunteer_review','vv2_review_volunteer','vv2_approve_field_response','vv2_console','vv2_correct_application','vv2_purpose_access','vv2_case_routing_areas','vv2_case_assignees','vv2_set_case_scope','vv2_responder_checkin','vv2_incident_messages','vv2_send_incident_message','vv2_reserve_evidence','vv2_finish_evidence','vv2_cancel_evidence','vv2_add_evidence_link','vv2_list_evidence','vv2_open_evidence','vv2_incident_storage_allowed','vv2_prepare_incident_deletion','vv2_helper_report') then execute format('grant execute on function %s to authenticated',f.sig);end if;
  end loop;
  grant execute on function public.vv2_public_response_areas() to anon,service_role;
  grant execute on function public.vv2_expired_media(),public.vv2_note_staff_enrollment_email(uuid,uuid) to service_role;

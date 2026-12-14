@@ -58,6 +58,8 @@ select set_config('storage.operation','storage.object.get_authenticated',true);
 select pg_temp.assert((select count(*)=0 from storage.objects),'Read denied without an audited lease');
 select public.vv_open_evidence(current_setting('test.evidence_id')::uuid);
 select pg_temp.assert((select count(*)=1 from storage.objects),'Assigned volunteer reads leased evidence');
+select set_config('storage.operation','storage.object.get_authenticated_info',true);
+select pg_temp.assert((select count(*)=1 from storage.objects),'Hosted metadata lookup respects the viewing lease');
 select set_config('storage.operation','storage.object.sign',true);
 select pg_temp.assert((select count(*)=0 from storage.objects),'Cannot mint a long-lived signed URL');
 select set_config('storage.operation','storage.object.list',true);

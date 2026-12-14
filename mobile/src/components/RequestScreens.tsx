@@ -449,7 +449,8 @@ function NewRequestForm() {
         )}
         <AreaPicker
           label="Service area (optional)"
-          hint="Choose your area for local support. You can continue without an area."
+          hint="Choose your area for local support. Without an area, the support team will route your request."
+          emptyText="No areas are accepting direct support requests. You can still send yours to the support team."
           value={scopeId}
           onChange={setScopeId}
           areas={intake.areas}

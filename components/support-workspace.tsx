@@ -1,6 +1,7 @@
 "use client";
 import { BrandMark } from "@/components/brand-mark";
 import { PurposeAccess } from "./purpose-access";
+import { CaseRouting } from "./case-routing";
 import { workforceLabel, type WorkforceContext } from "@/lib/workforce";
 import { StaffMfa } from "@/components/staff-mfa";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
@@ -31,7 +32,6 @@ import {
   StaffRole,
   getActivity,
   getCase,
-  getStaff,
   listCases,
   staffRole,
   supportError,
@@ -106,7 +106,6 @@ function WorkspaceSession() {
     watermark: string;
   } | null>(null);
   const [rows, setRows] = useState<CaseSummary[]>([]);
-  const [staff, setStaff] = useState<StaffMember[]>([]);
   const [search, setSearch] = useState("");
   const [term, setTerm] = useState("");
   const [status, setStatus] = useState("");
@@ -142,7 +141,7 @@ function WorkspaceSession() {
       getSupabase().auth.getUser(),
       supportRpc<WorkforceContext>("vv2_context"),
     ])
-      .then(async ([value, user, context]) => {
+      .then(([value, user, context]) => {
         if (!active) return;
         setRole(value);
         const account = user.data.user;
@@ -166,10 +165,6 @@ function WorkspaceSession() {
               : areas.join(", ") || "Area unassigned",
           watermark: `${roleLabel} · ${account?.id.slice(0, 8) || "session"}`,
         });
-        if (value === "admin") {
-          const people = await getStaff();
-          if (active) setStaff(people);
-        }
       })
       .catch((e) => {
         if (active) setError(supportError(e));
@@ -203,7 +198,27 @@ function WorkspaceSession() {
     };
   }, [allowed, page, status, term, revision]);
   const refresh = useCallback(() => setRevision((v) => v + 1), []);
+  const [routingNotice, setRoutingNotice] = useState("");
+  const areaSaved = () => {
+    setRoutingNotice("Service area saved.");
+    router.replace("/admin/dashboard");
+    refresh();
+  };
+  const listedCase = rows.find((r) => r.id === selectedId);
+  const [linkedCase, setLinkedCase] = useState<CaseSummary | null>(null);
+  useEffect(() => {
+    if (!allowed || !selectedId || listedCase) return;
+    let active = true;
+    void listCases(0, "", selectedId)
+      .then((data) => {
+        if (active) setLinkedCase(data.find((r) => r.id === selectedId) ?? null);
+      })
+      .catch(() => { if (active) setLinkedCase(null); });
+    return () => { active = false; };
+  }, [allowed, selectedId, listedCase, revision]);
+  const selectedScope = (listedCase ?? (linkedCase?.id === selectedId ? linkedCase : null))?.scope_id;
   const select = (id: string) => {
+    setRoutingNotice("");
     router.replace(`/admin/dashboard?id=${encodeURIComponent(id)}`);
   };
   if (!allowed) return null;
@@ -394,17 +409,18 @@ function WorkspaceSession() {
         </aside>
         {selectedId ? (
           <CasePurpose
-            key={selectedId}
+            key={selectedId + (selectedScope ?? "")}
             id={selectedId}
             role={role}
-            scopeId={rows.find((r) => r.id === selectedId)?.scope_id}
+            unassigned={selectedScope === null}
             onChanged={refresh}
+            onAreaSaved={areaSaved}
           >
             <CaseWorkspace
               key={selectedId}
               id={selectedId}
               role={role}
-              staff={staff}
+              onAreaSaved={areaSaved}
               identity={identity?.watermark || "Support session"}
               onChanged={refresh}
             />
@@ -430,6 +446,7 @@ function WorkspaceSession() {
           </section>
         )}
       </div>
+      {routingNotice && <p className="support-routing-status" role="status">{routingNotice}</p>}
       {error && (
         <div className="support-global-error" role="alert">
           {error}
@@ -448,15 +465,15 @@ function WorkspaceSession() {
 function CaseWorkspace({
   id,
   role,
-  staff,
   identity,
   onChanged,
+  onAreaSaved,
 }: {
   id: string;
   role: StaffRole;
-  staff: StaffMember[];
   identity: string;
   onChanged: () => void;
+  onAreaSaved: () => void;
 }) {
   const router = useRouter();
   const [row, setRow] = useState<CaseSummary | null>(null);
@@ -528,6 +545,7 @@ function CaseWorkspace({
     setError("");
     try {
       await supportRpc(name, { p_request_id: id, ...args });
+      if (name === "vv_assign_case") setAssignee("");
       setRevision((v) => v + 1);
       onChanged();
     } catch (e) {
@@ -536,6 +554,48 @@ function CaseWorkspace({
       setBusy(false);
     }
   }
+  const [candidates, setCandidates] = useState<StaffMember[] | null>(null);
+  const [candidateError, setCandidateError] = useState("");
+  const canAssign = role === "admin" && Boolean(row?.scope_id) &&
+    row?.status !== "closed" && row?.status !== "resolved";
+  useEffect(() => {
+    if (!canAssign) return;
+    let active = true;
+    setCandidates(null);
+    setCandidateError("");
+    void supportRpc<StaffMember[]>("vv2_case_assignees", { p_request: id })
+      .then((people) => { if (active) setCandidates(people); })
+      .catch((cause) => { if (active) setCandidateError(supportError(cause)); });
+    return () => { active = false; };
+  }, [canAssign, id, revision]);
+  const availableCandidates = (candidates ?? []).filter(
+    (person) => !row?.team?.some((assigned) => assigned.user_id === person.user_id && assigned.role === "employee"),
+  );
+  const assignmentControl = canAssign && (
+    <>
+      <label>
+        Assign an employee
+        <select value={assignee} disabled={busy || !availableCandidates.length}
+          onChange={(event) => setAssignee(event.target.value)}>
+          <option value="">Choose a team member</option>
+          {availableCandidates.map((person) => (
+            <option key={person.user_id} value={person.user_id}>
+              {person.display_name} · {person.available_until && Date.parse(person.available_until) > Date.now()
+                ? "Available now" : "Away"}
+            </option>
+          ))}
+        </select>
+      </label>
+      {candidateError ? <p role="alert" className="support-error">{candidateError}</p>
+        : candidates === null ? <p className="support-helper">Checking eligible employees…</p>
+        : !availableCandidates.length && <p className="support-helper">No unassigned employees currently cover this service area and have room for another case.</p>}
+      <button className="support-secondary-button"
+        disabled={busy || !availableCandidates.some((person) => person.user_id === assignee)}
+        onClick={() => void mutate("vv_assign_case", { p_user_id: assignee, p_active: true })}>
+        <UserRoundPlus size={15} /> Assign to case
+      </button>
+    </>
+  );
   if (!row)
     return (
       <section className="support-loading" role={error ? "alert" : "status"}>
@@ -609,6 +669,7 @@ function CaseWorkspace({
               {error}
             </p>
           )}
+          <CaseRouting id={id} scopeId={row.scope_id ?? null} onSaved={onAreaSaved} />
           <details className="support-mobile-details">
             <summary>Case status & assigned team</summary>
             <label>
@@ -635,46 +696,10 @@ function CaseWorkspace({
                 ? "Volunteer support allowed by the owner."
                 : "Volunteer access is off."}
             </p>
+            {assignmentControl}
             {role === "admin" && (
               <>
-                <label>
-                  Reviewed support worker
-                  <select
-                    value={assignee}
-                    disabled={busy}
-                    onChange={(e) => setAssignee(e.target.value)}
-                  >
-                    <option value="">Choose a team member</option>
-                    {staff
-                      .filter(
-                        (p) =>
-                          p.enabled &&
-                          (p.role === "case_worker" ||
-                            row.allow_volunteer_support) &&
-                          p.available_until &&
-                          Date.parse(p.available_until) > Date.now(),
-                      )
-                      .map((p) => (
-                        <option key={p.user_id} value={p.user_id}>
-                          {p.display_name} · {p.role?.replaceAll("_", " ")} ·{" "}
-                          {p.languages}
-                        </option>
-                      ))}
-                  </select>
-                </label>
-                <button
-                  className="support-secondary-button"
-                  disabled={!assignee || busy}
-                  onClick={() =>
-                    mutate("vv_assign_case", {
-                      p_user_id: assignee,
-                      p_active: true,
-                    })
-                  }
-                >
-                  Assign to case
-                </button>
-                {row.team?.map((p) => (
+                {row.team?.filter((p) => p.role === "employee").map((p) => (
                   <button
                     className="support-text-button"
                     disabled={busy}
@@ -757,7 +782,7 @@ function CaseWorkspace({
                   {person.display_name}
                   <small>Reviewed support worker</small>
                 </span>
-                {role === "admin" && (
+                {role === "admin" && person.role === "employee" && (
                   <button
                     aria-label={`Remove ${person.display_name}`}
                     disabled={busy}
@@ -782,48 +807,7 @@ function CaseWorkspace({
               ? "Assigned employees provide support."
               : "Volunteers cannot access support cases."}
           </p>
-          {role === "admin" && (
-            <>
-              <label>
-                Assign a reviewed worker
-                <select
-                  value={assignee}
-                  disabled={busy}
-                  onChange={(e) => setAssignee(e.target.value)}
-                >
-                  <option value="">Choose a team member</option>
-                  {staff
-                    .filter(
-                      (p) =>
-                        p.enabled &&
-                        (p.role === "case_worker" ||
-                          row.allow_volunteer_support) &&
-                        p.available_until &&
-                        Date.parse(p.available_until) > Date.now() &&
-                        !row.team?.some((a) => a.user_id === p.user_id),
-                    )
-                    .map((p) => (
-                      <option key={p.user_id} value={p.user_id}>
-                        {p.display_name} · {p.role?.replaceAll("_", " ")} ·{" "}
-                        {p.languages}
-                      </option>
-                    ))}
-                </select>
-              </label>
-              <button
-                className="support-secondary-button"
-                disabled={!assignee || busy}
-                onClick={() =>
-                  mutate("vv_assign_case", {
-                    p_user_id: assignee,
-                    p_active: true,
-                  })
-                }
-              >
-                <UserRoundPlus size={15} /> Assign to case
-              </button>
-            </>
-          )}
+          {assignmentControl}
         </div>
         <div className="support-context-section">
           <h4>Working with care</h4>
@@ -977,18 +961,21 @@ function CaseActivityPanel({
 function CasePurpose({
   id,
   role,
-  scopeId,
+  unassigned,
   onChanged,
+  onAreaSaved,
   children,
 }: {
   id: string;
   role: StaffRole;
-  scopeId?: string | null;
+  unassigned: boolean;
   onChanged: () => void;
+  onAreaSaved: () => void;
   children: React.ReactNode;
 }) {
-  return role === "admin" ? (
-    <PurposeAccess id={id} kind="case" scopeId={scopeId} onChanged={onChanged}>
+  return role === "admin" || (role === "case_worker" && unassigned) ? (
+    <PurposeAccess id={id} kind="case" onChanged={onChanged}
+      routing={unassigned ? <CaseRouting id={id} scopeId={null} onSaved={onAreaSaved} /> : undefined}>
       {children}
     </PurposeAccess>
   ) : (

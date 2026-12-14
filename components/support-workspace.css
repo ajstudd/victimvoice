@@ -1383,3 +1383,46 @@
 .support-case-body.is-conversation:has(.support-original-account[open]) {
   overflow: auto;
 }
+
+.support-routing {
+  align-self: stretch;
+  text-align: left;
+  padding: 12px 14px;
+  border: 1px solid var(--support-line);
+  border-radius: 10px;
+  background: var(--support-paper, #fff);
+}
+.support-routing > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.support-routing form {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+.support-routing label {
+  display: grid;
+  gap: 4px;
+}
+.support-routing :is(input, select, textarea) {
+  min-width: 0;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--support-line);
+  border-radius: 6px;
+  background: #fff;
+}
+.support-routing button {
+  justify-self: start;
+}
+.support-routing-status {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--support-line);
+  border-radius: 8px;
+  background: #fff;
+  z-index: 20;
+}
