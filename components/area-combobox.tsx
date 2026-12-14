@@ -4,6 +4,7 @@ import { useId, useState } from "react";
 import { Check } from "lucide-react";
 import { Command, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { searchAreas, type AreaOption } from "@/shared/area-search";
+import "./area-combobox.css";
 
 export function AreaCombobox({ label, areas, value, onChange, clearLabel, disabled }: {
   label: string;
@@ -36,7 +37,7 @@ export function AreaCombobox({ label, areas, value, onChange, clearLabel, disabl
       <Command
         label={label}
         shouldFilter={false}
-        className="h-auto rounded-lg border border-[#d9d0dc] bg-white text-[#2f2439]"
+        className="area-combobox h-auto overflow-visible bg-transparent text-[#2f2439]"
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) close();
         }}
@@ -55,7 +56,7 @@ export function AreaCombobox({ label, areas, value, onChange, clearLabel, disabl
           onClick={() => setEditing(true)}
           onValueChange={(text) => { setEditing(true); setQuery(text); }}
         />
-        <CommandList hidden={!open} className="max-h-52 p-1">
+        <CommandList hidden={!open} className="mt-1 max-h-52 rounded-lg border border-[#d9d0dc] bg-white p-1">
           {results.map((area) => (
             <CommandItem key={area.id} value={area.id} onMouseDown={(e) => e.preventDefault()}
               onSelect={() => choose(area.id)} className="min-h-11 cursor-pointer gap-2">

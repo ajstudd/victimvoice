@@ -26,8 +26,8 @@ export function PurposeAccess({
   if (granted) return <>{children}</>;
   return (
     <section
-      className="support-welcome"
-      style={{ padding: 28, maxWidth: 650, margin: "auto" }}
+      className={routing ? "support-welcome support-triage" : "support-welcome"}
+      style={{ padding: 28, maxWidth: 650, margin: routing ? "0 auto" : "auto" }}
     >
       <p className="support-eyebrow">ACCOUNTABLE ACCESS</p>
       <h2>Open with a purpose.</h2>

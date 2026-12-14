@@ -1,0 +1,14 @@
+.area-combobox [cmdk-input-wrapper] {
+  border: 1px solid #d9d0dc;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.area-combobox [cmdk-input-wrapper]:focus-within {
+  outline: 2px solid #8d749d;
+  outline-offset: -2px;
+}
+
+.area-combobox [cmdk-input-wrapper] input:focus {
+  outline: none;
+}
