@@ -126,6 +126,7 @@ export interface NewRequestData {
   severityLevel: string;
   allowVolunteers: boolean;
   scopeId?: string | null;
+  requestedScopeId?: string | null;
 }
 // Only what the person chooses to say: no address or accused details are required.
 export async function createRequest(form: NewRequestData) {
@@ -137,6 +138,7 @@ export async function createRequest(form: NewRequestData) {
       severity_level: form.severityLevel,
       allow_volunteer_support: false,
       scope_id: form.scopeId || null,
+      ...(form.requestedScopeId ? { requested_scope_id: form.requestedScopeId } : {}),
     })
     .select("id")
     .single();

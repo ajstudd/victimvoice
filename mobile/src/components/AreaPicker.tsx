@@ -12,6 +12,7 @@ export function AreaPicker({
   hint,
   emptyText = "No areas are available.",
   error = false,
+  onRetry,
   disabled = false,
 }: {
   label: string;
@@ -22,6 +23,7 @@ export function AreaPicker({
   hint?: string;
   emptyText?: string;
   error?: boolean;
+  onRetry?: () => void;
   disabled?: boolean;
 }) {
   const [searching, setSearching] = useState(false);
@@ -41,32 +43,37 @@ export function AreaPicker({
       <Field
         label={label}
         hint={hint}
-        placeholder={value && !selected ? "Search for another area" : "Search areas"}
+        placeholder="Search by area or state"
         value={searching ? query : selected?.name || ""}
-        editable={!disabled && (Boolean(areas?.length) || Boolean(noneLabel))}
+        editable={!disabled}
         autoCorrect={false}
         autoCapitalize="none"
         returnKeyType="search"
+        submitBehavior="submit"
         onFocus={() => setSearching(true)}
+        onPressIn={() => setSearching(true)}
         onChangeText={(text) => {
           setSearching(true);
           setQuery(text);
         }}
+        onSubmitEditing={() => {
+          if (query.trim() && options.length === 1) choose(options[0].id);
+        }}
       />
       {selected && !searching && selected.detail && <T kind="caption">{selected.detail}</T>}
-      {noneLabel && !selected && !searching && !value && <T kind="caption">{noneLabel}</T>}
-      {error ? <Notice text="Could not load areas. Check your connection and try again." />
+      {error ? <>
+        <Notice text="Could not load areas. Check your connection and try again." />
+        {onRetry && <Button title="Retry area search" tone="outline" onPress={onRetry} disabled={disabled} />}
+      </>
         : areas === null ? <T kind="caption">Loading areas…</T>
         : !areas.length && <T kind="caption">{emptyText}</T>}
       {searching && !disabled && (
         <View accessibilityRole="radiogroup" style={{ gap: 4 }}>
-          {noneLabel && (
-            <Button title={noneLabel} tone="outline" onPress={() => choose("")} />
-          )}
           {options.slice(0, 12).map((area) => (
             <Pressable
               key={area.id}
               accessibilityRole="radio"
+              accessibilityLabel={area.detail ? `${area.name}, ${area.detail}` : area.name}
               accessibilityState={{ selected: value === area.id }}
               onPress={() => choose(area.id)}
               style={({ pressed }) => ({
@@ -90,6 +97,9 @@ export function AreaPicker({
           {query.trim() && areas?.length && !options.length ? <T kind="caption">No areas match your search.</T> : null}
           {options.length > 12 && <T kind="caption">Keep typing to narrow the list.</T>}
         </View>
+      )}
+      {noneLabel && value && (
+        <Button title={noneLabel} tone="outline" onPress={() => choose("")} disabled={disabled} />
       )}
     </View>
   );

@@ -30,6 +30,8 @@ import { privateStorage } from "../lib/storage";
 import { deleteAccountWithEvidence } from "../../../shared/case-evidence";
 import { AppUpdates } from "./AppUpdates";
 import { MotionSettings } from "./MotionSafety";
+import { SupportAreaPreference } from "./SupportAreaPreference";
+import { supportAreaPreference } from "../../../shared/area-search";
 export function Login() {
   const { session } = useApp();
   const [phone, setPhone] = useState("+91");
@@ -59,13 +61,16 @@ export function Login() {
     );
   }
   async function verify() {
-    const { error } = await supabase.auth.verifyOtp({
+    const { data, error } = await supabase.auth.verifyOtp({
       phone: sentTo,
       token: code.trim(),
       type: "sms",
     });
     if (error) throw error;
-    router.replace("/settings");
+    if (supportAreaPreference(data.user?.user_metadata) !== undefined) router.replace("/settings");
+  }
+  if (session && supportAreaPreference(session.user.user_metadata) === undefined) {
+    return <SupportAreaPreference key={session.user.id} session={session} prompt />;
   }
   if (session)
     return (
@@ -231,6 +236,10 @@ function SettingsContent() {
           icon="user"
           onPress={() => router.push("/login")}
         />
+        {session && (
+          <Row title="Support area" subtitle="Default area for new support requests" icon="map-pin"
+            onPress={() => router.push("/support-area")} />
+        )}
         <Row
           title="Lock private areas"
           subtitle="Protect notes, plans and account settings. Emergency contacts stay accessible from Get help."

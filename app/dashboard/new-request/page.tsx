@@ -5,9 +5,11 @@ import { useRouter } from "next/navigation";
 import { LockKeyhole, Send } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { createRequest } from "@/lib/requests";
+import { getSupabase } from "@/lib/supabase";
 import { DashboardShell } from "@/components/dashboard-shell";
+import { AreaCombobox } from "@/components/area-combobox";
 import { supportRpc } from "@/lib/support";
-import { searchAreas, type AreaOption } from "@/shared/area-search";
+import { supportAreaPreference, type AreaOption } from "@/shared/area-search";
 import { TOPICS, URGENCY } from "@/shared/support-copy";
 
 export default function NewRequest() {
@@ -16,22 +18,26 @@ export default function NewRequest() {
   const [description, setDescription] = useState("");
   const [topic, setTopic] = useState("other");
   const [urgency, setUrgency] = useState("medium");
-  const [scopeId, setScopeId] = useState("");
-  const [areas, setAreas] = useState<AreaOption[]>([]);
-  const [areaQuery, setAreaQuery] = useState("");
+  const [areaChoice, setAreaChoice] = useState<string | null>(null);
+  const [preferredArea, setPreferredArea] = useState("");
+  const [areas, setAreas] = useState<AreaOption[] | null>(null);
+  const [areaError, setAreaError] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     if (!isAuthenticated) return;
     let active = true;
-    void supportRpc<AreaOption[]>("vv2_intake_areas", { p_kind: "support" })
+    void supportRpc<AreaOption[]>("vv2_intake_areas", { p_kind: "support_location" })
       .then((areas) => { if (active) setAreas(areas); })
-      .catch(() => { if (active) setAreas([]); });
+      .catch(() => { if (active) { setAreas([]); setAreaError(true); } });
+    void getSupabase().auth.getUser().then(({ data }) => {
+      if (active) setPreferredArea(supportAreaPreference(data.user?.user_metadata) ?? "");
+    }).catch(() => {});
     return () => { active = false; };
   }, [isAuthenticated]);
 
-  const matchingAreaIds = new Set(searchAreas(areas, areaQuery).map(({ id }) => id));
+  const scopeId = areaChoice ?? (areas?.some(({ id }) => id === preferredArea) ? preferredArea : "");
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -44,13 +50,13 @@ export default function NewRequest() {
         harassmentType: topic,
         severityLevel: urgency,
         allowVolunteers: false,
-        scopeId: scopeId || null,
+        requestedScopeId: scopeId || null,
       });
       router.replace(`/dashboard/requests?id=${id}`);
     } catch (cause) {
       if ((cause as Error).message === "Choose an active service area") {
-        setAreas((areas) => areas.filter((area) => area.id !== scopeId));
-        setScopeId("");
+        setAreas((areas) => areas?.filter((area) => area.id !== scopeId) ?? null);
+        setAreaChoice("");
         setError("Your selected area is unavailable. Choose another area or send without one.");
       } else {
         setError("Your message couldn’t be sent. Please check your connection and try again.");
@@ -140,22 +146,9 @@ export default function NewRequest() {
         </fieldset>
 
         <div>
-          <label className="vv-field-label" htmlFor="search-support-area">Search service areas (optional)</label>
-          <input id="search-support-area" className="vv-area-field" type="search" value={areaQuery} onChange={(e) => setAreaQuery(e.target.value)} />
-          <label className="vv-field-label" htmlFor="support-area">Select service area</label>
-          <select
-            id="support-area"
-            value={scopeId}
-            onChange={(e) => setScopeId(e.target.value)}
-            className="vv-area-field"
-          >
-            <option value="">Not sure / another area</option>
-            {areas.filter((r) => r.id === scopeId || matchingAreaIds.has(r.id)).map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name}{r.detail ? ` · ${r.detail}` : ""}
-              </option>
-            ))}
-          </select>
+          <AreaCombobox label="Service area (optional)" areas={areas} value={scopeId}
+            onChange={setAreaChoice} clearLabel="Send without an area" disabled={sending} />
+          {areaError && <p role="status">Areas couldn’t load. You can still send your request.</p>}
         </div>
         <p>
           Assigned employees provide support here. Volunteers cannot access this

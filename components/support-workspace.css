@@ -1405,7 +1405,7 @@
   display: grid;
   gap: 4px;
 }
-.support-routing :is(input, select, textarea) {
+.support-routing textarea {
   min-width: 0;
   width: 100%;
   padding: 8px;

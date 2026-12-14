@@ -11,6 +11,7 @@ import { AreaPicker } from "./AreaPicker";
 import { useIntakeAreas } from "../hooks/useIntakeAreas";
 import { CaseTeam } from "./CaseTeam";
 import { CaseEvidence } from "./CaseEvidence";
+import { supportAreaPreference } from "../../../shared/area-search";
 import {
   TOPICS,
   URGENCY,
@@ -229,10 +230,11 @@ function RequestList() {
 }
 
 export function NewRequest() {
+  const { session } = useApp();
   return (
     <PrivateGate>
       <SignedIn>
-        <NewRequestForm />
+        <NewRequestForm key={session?.user.id} />
       </SignedIn>
     </PrivateGate>
   );
@@ -302,10 +304,13 @@ function NewRequestForm() {
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [scopeId, setScopeId] = useState(vault.supportDraft?.scopeId || "");
-  const intake = useIntakeAreas(session, "support");
-  const scopeUnavailable = !!scopeId && intake.areas !== null &&
-    !intake.areas.some((area) => area.id === scopeId);
+  const [areaChoice, setAreaChoice] = useState<string | null>(() =>
+    vault.supportDraft ? vault.supportDraft.scopeId || "" : null,
+  );
+  const intake = useIntakeAreas(session, "support_location");
+  const preferredArea = supportAreaPreference(session?.user.user_metadata) ?? "";
+  const scopeId = areaChoice ?? (intake.areas?.some(({ id }) => id === preferredArea) ? preferredArea : "");
+  const scopeUnavailable = Boolean(scopeId && intake.areas && !intake.areas.some(({ id }) => id === scopeId));
   const [saved, setSaved] = useState("");
   const draftMatches =
     vault.supportDraft?.body === body &&
@@ -342,7 +347,7 @@ function NewRequestForm() {
           severity_level: priority,
           harassment_type: category,
           allow_volunteer_support: false,
-          scope_id: scopeId || null,
+          ...(scopeId ? { requested_scope_id: scopeId } : {}),
         },
       );
       if (error) throw error;
@@ -444,19 +449,18 @@ function NewRequestForm() {
         )}
       </View>
       <View style={{ gap: 10 }}>
-        {scopeUnavailable && (
-          <Notice text="Your draft’s area is unavailable. Choose another area or send without one." />
-        )}
+        {scopeUnavailable && <Notice text="That area is unavailable. Choose another area or send without one." />}
         <AreaPicker
           label="Service area (optional)"
-          hint="Choose your area for local support. Without an area, the support team will route your request."
-          emptyText="No areas are accepting direct support requests. You can still send yours to the support team."
+          hint="Choose an area to help the team route your request."
+          emptyText="No areas are available. You can still send your request."
           value={scopeId}
-          onChange={setScopeId}
+          onChange={setAreaChoice}
           areas={intake.areas}
           error={intake.error}
+          onRetry={intake.refresh}
           disabled={busy}
-          noneLabel="Continue without an area"
+          noneLabel="Send without an area"
         />
       </View>
       <View style={[s.row, { alignItems: "flex-start" }]}>

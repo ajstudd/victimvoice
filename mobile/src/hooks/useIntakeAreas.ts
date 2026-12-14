@@ -5,7 +5,7 @@ import { useConversationSync } from "./useConversationSync";
 
 import type { AreaOption } from "../../../shared/area-search";
 
-export function useIntakeAreas(session: Session | null, kind: "support" | "volunteer") {
+export function useIntakeAreas(session: Session | null, kind: "support_location" | "volunteer") {
   const [areas, setAreas] = useState<AreaOption[] | null>(null);
   const [error, setError] = useState(false);
   const load = useCallback(async (signal: AbortSignal) => {

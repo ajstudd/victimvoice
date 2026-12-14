@@ -2,16 +2,17 @@
 
 import { useEffect, useState } from "react";
 import { supportError, supportRpc } from "@/lib/support";
-import { searchAreas, type AreaOption } from "@/shared/area-search";
+import { AreaCombobox } from "./area-combobox";
+import type { AreaOption } from "@/shared/area-search";
 
-export function CaseRouting({ id, scopeId, onSaved }: {
+export function CaseRouting({ id, scopeId, suggestedScopeId, onSaved }: {
   id: string;
   scopeId: string | null;
+  suggestedScopeId?: string | null;
   onSaved: () => void;
 }) {
   const [areas, setAreas] = useState<AreaOption[] | null>(null);
-  const [query, setQuery] = useState("");
-  const [destination, setDestination] = useState("");
+  const [destination, setDestination] = useState(!scopeId ? suggestedScopeId ?? "" : "");
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -23,7 +24,8 @@ export function CaseRouting({ id, scopeId, onSaved }: {
     return () => { active = false; };
   }, [id]);
 
-  const choices = searchAreas(areas ?? [], query).filter(({ id }) => id !== scopeId);
+  const choices = areas?.filter(({ id }) => id !== scopeId) ?? null;
+  const canSave = !busy && Boolean(choices?.some(({ id }) => id === destination)) && reason.trim().length >= 15;
   return (
     <details className="support-routing" open={!scopeId || undefined}>
       <summary>{scopeId ? "Change service area" : "Assign service area"}</summary>
@@ -32,7 +34,7 @@ export function CaseRouting({ id, scopeId, onSaved }: {
         : "Choose a service area so its support team can take this case."}</p>
       <form onSubmit={async (event) => {
         event.preventDefault();
-        if (busy || !destination || reason.trim().length < 15) return;
+        if (!canSave) return;
         setBusy(true);
         setError("");
         try {
@@ -44,29 +46,13 @@ export function CaseRouting({ id, scopeId, onSaved }: {
           setBusy(false);
         }
       }}>
-        <label>
-          Search service areas
-          <input type="search" value={query} disabled={busy || !areas}
-            onChange={(event) => { setQuery(event.target.value); setDestination(""); }} />
-        </label>
-        <label>
-          Service area
-          <select value={destination} disabled={busy || !choices.length} required
-            onChange={(event) => setDestination(event.target.value)}>
-            <option value="">{areas ? (choices.length ? "Choose area" : "No matching areas") : "Loading areas…"}</option>
-            {choices.map((area) => (
-              <option key={area.id} value={area.id}>
-                {area.detail ? `${area.detail} / ${area.name}` : area.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <AreaCombobox label="Service area" areas={choices} value={destination} onChange={setDestination} disabled={busy} />
         <label>
           Reason for area assignment
           <textarea value={reason} minLength={15} maxLength={500} disabled={busy} required
             onChange={(event) => setReason(event.target.value)} />
         </label>
-        <button className="support-secondary-button" disabled={busy || !destination || reason.trim().length < 15}>
+        <button className="support-secondary-button" disabled={!canSave}>
           {busy ? "Saving area…" : "Save service area"}
         </button>
       </form>

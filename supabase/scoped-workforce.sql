@@ -111,8 +111,9 @@ create table if not exists public.vv_oversight_leases (
  expires_at timestamptz not null,primary key(user_id,resource_id,kind)
 );
 alter table public.support_requests add column if not exists scope_id text references public.vv_operating_scopes;
+alter table public.support_requests add column if not exists requested_scope_id text references public.vv_operating_scopes on delete set null;
 alter table public.support_requests add column if not exists staff_media_allowed boolean not null default true;
-grant insert(scope_id) on public.support_requests to authenticated;
+grant insert(scope_id,requested_scope_id) on public.support_requests to authenticated;
 -- Legacy assignments referenced the retired staff profile table. Preserve rows while
 -- moving the identity FK to Auth; scoped authorization is checked by every RPC.
 alter table public.vv_case_assignments drop constraint if exists vv_case_assignments_user_id_fkey;
@@ -223,7 +224,7 @@ create or replace function public.vv2_intake_areas(p_kind text)
 returns jsonb language plpgsql stable security definer set search_path='' as $$
 begin
  if auth.uid() is null then raise exception 'Sign in required';end if;
- if p_kind is null or p_kind not in('support','volunteer') then raise exception 'Choose an intake type';end if;
+ if p_kind is null or p_kind not in('support','support_location','volunteer') then raise exception 'Choose an intake type';end if;
  return (select coalesce(jsonb_agg(jsonb_build_object(
    'id',s.id,'name',s.name,'detail',(select string_agg(a.name,' / ' order by path.depth desc)
      from unnest(public.vv2_scope_path(s.id)) with ordinality as path(id,depth)
@@ -232,6 +233,7 @@ begin
  from public.vv_operating_scopes s
  where s.retired_at is null and (
    (p_kind='support' and s.accept_applications) or
+   (p_kind='support_location' and (s.parent_id is not null or s.accept_applications)) or
    (p_kind='volunteer' and s.accept_volunteers and exists(select 1 from public.vv_response_scopes where scope_id=s.id))
  ));
 end $$;
@@ -883,12 +885,14 @@ declare result jsonb;
 begin
  if not public.vv_can_access_case(p_request_id) then raise exception 'Case access denied' using errcode='42501';end if;
  select jsonb_build_object('id',r.id,'description',r.description,'status',r.status,'harassment_type',r.harassment_type,'severity_level',r.severity_level,'created_at',r.created_at,'scope_id',r.scope_id,'allow_volunteer_support',false,'staff_media_allowed',r.staff_media_allowed,
+ 'requested_scope_id',r.requested_scope_id,'requested_area',requested.name,
  'team',(select coalesce(jsonb_agg(t),'[]') from(
  select a.user_id,p.display_name,'employee'::text as role,p.organisation,a.accepted_at from public.vv_case_assignments a join public.vv_staff_profiles p using(user_id) where a.request_id=r.id and a.active and a.expires_at>now() and (a.accepted_at is not null or a.acknowledge_by>now()) and public.vv2_staff_valid(a.user_id,'employee',r.scope_id) and not public.vv_worker_blocked(r.user_id,a.user_id)
  union select l.user_id,public.vv2_name(l.user_id),'oversight','Staff coordinator',now() from public.vv_oversight_leases l where l.kind='case' and l.resource_id=r.id and l.expires_at>now() and (public.vv2_superadmin(l.user_id) or public.vv2_staff_valid(l.user_id,'admin',r.scope_id)
    or (r.scope_id is null and r.status not in ('closed','resolved') and exists(
      select 1 from public.vv_staff_memberships m where m.user_id=l.user_id and m.role='admin' and m.enabled
-       and public.vv2_staff_valid(l.user_id,'admin',m.scope_id)))) and not public.vv_worker_blocked(r.user_id,l.user_id)) t)) into result from public.support_requests r where id=p_request_id;
+       and public.vv2_staff_valid(l.user_id,'admin',m.scope_id)))) and not public.vv_worker_blocked(r.user_id,l.user_id)) t)) into result
+ from public.support_requests r left join public.vv_operating_scopes requested on requested.id=r.requested_scope_id where r.id=p_request_id;
  if public.vv_can_work_case(p_request_id) then perform public.vv_log_case(p_request_id,'case_opened');end if;return result;
 end $$;
 create or replace function public.vv_list_staff() returns jsonb language plpgsql stable security definer set search_path='' as $$
@@ -1289,10 +1293,18 @@ begin
  update public.vv_sos_responders set duty_until=now()+interval '15 minutes',position=extensions.st_setsrid(extensions.st_makepoint(p_lon,p_lat),4326)::extensions.geography,position_at=now() where user_id=auth.uid() and approved;
  if not found then raise exception 'Approved responder required';end if;
 end $$;
--- A new case may choose an intake area, but cannot create arbitrary geographic authorizations.
+-- A location is a routing hint unless that area accepts direct support requests.
 create or replace function public.vv2_check_case_scope() returns trigger language plpgsql security definer set search_path='' as $$
+declare direct_intake boolean;
 begin
- if new.scope_id is not null then perform public.vv2_require_active_scope(new.scope_id,true); end if;
+ if new.requested_scope_id is not null then
+   select accept_applications into direct_intake from public.vv_operating_scopes
+   where id=new.requested_scope_id and retired_at is null and (parent_id is not null or accept_applications) for share;
+   if not found then raise exception 'Choose an active service area';end if;
+   new.scope_id:=case when direct_intake then new.requested_scope_id end;
+ elsif new.scope_id is not null then
+   perform public.vv2_require_active_scope(new.scope_id,true);
+ end if;
  new.allow_volunteer_support=false;return new;
 end $$;
 drop trigger if exists vv2_case_intake_scope on public.support_requests;

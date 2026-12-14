@@ -19,6 +19,7 @@ export function insertSupportRequest(
     harassment_type: string;
     allow_volunteer_support: boolean;
     scope_id?: string | null;
+    requested_scope_id?: string | null;
   },
 ) {
   return client.from("support_requests").insert(values).select("id").single();

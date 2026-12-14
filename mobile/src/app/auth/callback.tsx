@@ -10,7 +10,7 @@ export default function Callback() {
       </T>
       <Button
         title="Open my account"
-        onPress={() => router.replace("/settings")}
+        onPress={() => router.replace("/login")}
       />
     </Page>
   );

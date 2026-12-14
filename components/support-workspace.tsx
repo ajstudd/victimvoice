@@ -628,6 +628,7 @@ function CaseWorkspace({
               {row.harassment_type.replaceAll("_", " ")} · Opened{" "}
               {new Date(row.created_at).toLocaleDateString()}
             </span>
+            {row.requested_area && <p>Requested area · {row.requested_area}</p>}
           </div>
           <span className={`support-priority priority-${row.severity_level}`}>
             {row.severity_level} priority
@@ -669,7 +670,7 @@ function CaseWorkspace({
               {error}
             </p>
           )}
-          <CaseRouting id={id} scopeId={row.scope_id ?? null} onSaved={onAreaSaved} />
+          <CaseRouting id={id} scopeId={row.scope_id ?? null} suggestedScopeId={row.requested_scope_id} onSaved={onAreaSaved} />
           <details className="support-mobile-details">
             <summary>Case status & assigned team</summary>
             <label>
