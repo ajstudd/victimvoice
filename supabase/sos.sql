@@ -150,7 +150,11 @@ begin
  select * into prior from public.vv_sos_events where id=p_id;
  if found then if prior.user_id<>uid then raise exception 'Incident unavailable';end if;return p_id;end if;
  if (select count(*) from public.vv_sos_events where user_id=uid and created_at>now()-interval '24 hours')>=3 then raise exception 'Relay incident limit reached; local SMS and calling remain available';end if;
- if p_contacts is null or jsonb_typeof(p_contacts)<>'array' or jsonb_array_length(p_contacts) not between 1 and 5 then raise exception 'Choose 1 to 5 contacts';end if;
+ if p_contacts is null or jsonb_typeof(p_contacts)<>'array' then raise exception 'Choose 1 to 5 contacts';end if;
+ -- An explicitly shared desk request can have no SMS recipients.
+ if jsonb_array_length(p_contacts)>5 or (p_relay and jsonb_array_length(p_contacts)=0) then
+  raise exception 'Choose 1 to 5 contacts';
+ end if;
  if p_location is not null then
   lat=(p_location->>'latitude')::double precision;lon=(p_location->>'longitude')::double precision;ts=to_timestamp((p_location->>'timestamp')::double precision/1000);acc=(p_location->>'accuracy')::double precision;
   if lat between -90 and 90 and lon between -180 and 180 and ts between now()-interval '1 minute' and now() and acc>=0 and acc<=5000 then pos=extensions.st_setsrid(extensions.st_makepoint(lon,lat),4326)::extensions.geography;else ts=null;acc=null;end if;

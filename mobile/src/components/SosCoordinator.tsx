@@ -4,9 +4,10 @@ import { useApp, uuid } from "../state/AppState";
 import { nativeSms } from "../lib/native-sms";
 import { accountClient } from "../lib/supabase";
 import { sosRequest } from "../lib/sos-client";
-import { sosText, canFallback, type NativeResult } from "../../../shared/sos";
+import { sosText, canFallback, freshSosLocation, type NativeResult } from "../../../shared/sos";
 import { SosClosureWorker } from "./SosClosureWorker";
 import { needsSosClosureWork, recordSosClosure } from "../lib/sos-closure";
+import { SOS_DISPATCH_WINDOW, usesCloudDispatch } from "../lib/create-sos";
 export function SosCoordinator() {
   const { vault } = useApp();
   const current = vault.sos;
@@ -65,19 +66,50 @@ function Running() {
             remoteCheck = undefined;
           }
         }
-        if (stopped || now - e.createdAt > 5 * 60000) return;
+        if (stopped || now - e.createdAt >= SOS_DISPATCH_WINDOW) return;
+        const wantsCloud = usesCloudDispatch(e.preferences);
+        if (e.deskRequested && !wantsCloud && !cloudCreated && actor) {
+          await write((v) => ({
+            ...v,
+            sos: v.sos?.id === e.id && v.sos.status === "active"
+              ? { ...v.sos, cloudRequested: true }
+              : v.sos,
+          }));
+          if (stopped) return;
+          const controller = new AbortController();
+          remoteCheck = controller;
+          const timeout = setTimeout(() => controller.abort(), 8000);
+          try {
+            const { error } = await accountClient(actor).rpc("vv_sos_start", {
+              p_id: e.id,
+              p_alias: e.preferences.alias,
+              p_contacts: [],
+              p_region: e.preferences.region || null,
+              p_relay: false,
+              p_volunteers: false,
+              p_police: false,
+              p_location: freshSosLocation(e.location),
+              p_callback: null,
+            }).abortSignal(controller.signal);
+            if (error) throw error;
+          } finally {
+            clearTimeout(timeout);
+            remoteCheck = undefined;
+          }
+          if (stopped) return;
+          cloudCreated = true;
+          await write((v) => ({
+            ...v,
+            sos: v.sos?.id === e.id ? { ...v.sos, cloudCreated: true, cloudError: undefined } : v.sos,
+          }));
+        }
         for (const c of e.contacts) {
           if (stopped) return;
           let result: NativeResult;
           if (!nativeSms)
             result = { status: "unavailable", fallbackAllowed: true };
           else {
-            if (
-              actor &&
-              (e.preferences.relay ||
-                e.preferences.volunteers ||
-                e.preferences.police)
-            ) {
+            if (actor && wantsCloud) {
               try {
                 await nativeSms.attachRelayAsync(
                   c.attemptId,
@@ -129,10 +161,6 @@ function Running() {
                   : v.sos,
             }));
         }
-        const wantsCloud =
-          e.preferences.relay ||
-          e.preferences.volunteers ||
-          e.preferences.police;
         if (wantsCloud && !actor) {
           if (!e.cloudError)
             await write((v) => ({

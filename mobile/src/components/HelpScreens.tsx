@@ -16,7 +16,7 @@ import {
   s,
   colors,
 } from "./ui";
-import { availableSosDelivery, createSos, hasActiveSos } from "../lib/create-sos";
+import { availableSosDelivery, createDeskSos, createSos, hasActiveSos } from "../lib/create-sos";
 import { useSosAvailability } from "../hooks/useSosAvailability";
 import { defaultSosPreferences } from "../lib/sos-client";
 import { validateSosContacts } from "../../../shared/sos";
@@ -142,6 +142,23 @@ export function Help() {
   async function alertLocation() {
     return includeLocation ? trySosLocation(3000) : null;
   }
+  async function sendToDesk() {
+    if (!session) {
+      router.push("/login");
+      return;
+    }
+    if (hasActiveSos(vault.sos, Date.now())) {
+      router.push("/sos");
+      return;
+    }
+    const location = await alertLocation();
+    if (!focused.current || (AppState.currentState && AppState.currentState !== "active")) return;
+    await save((v) => hasActiveSos(v.sos, Date.now()) ? v : {
+      ...v,
+      sos: createDeskSos({ ...preferences, includeLocation }, location, uuid, Date.now()),
+    });
+    router.push("/sos");
+  }
   async function compose() {
     if (!contacts.length)
       throw new Error("Add a trusted contact first, or use emergency calling.");
@@ -225,6 +242,20 @@ export function Help() {
                 onPress={() => run(compose)}
               />
             </>
+          )}
+          {!active && (
+            <View style={{ gap: 8 }}>
+              <Button
+                title={session ? "Send to Emergency desk" : "Sign in to use the Emergency desk"}
+                tone="cream"
+                icon="radio"
+                busy={busy}
+                onPress={() => run(sendToDesk)}
+              />
+              <T kind="caption" color="#D6CBDF">
+                Share a request and any included location with authorized coordinators. For an immediate emergency, call 112.
+              </T>
+            </View>
           )}
         </>
       )}

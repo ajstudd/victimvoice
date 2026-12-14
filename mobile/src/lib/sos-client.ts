@@ -23,6 +23,7 @@ export type LocalSos = {
   })[];
   cloudCreated?: boolean;
   cloudRequested?: boolean;
+  deskRequested?: boolean;
   closePending?: boolean;
   cloudError?: string;
 };
@@ -40,7 +41,7 @@ export type SosRecord = {
   created_at: string;
   expires_at: string;
   status: string;
-  region_id: string;
+  region_id: string | null;
   routing: string;
   alias: string | null;
   callback: string | null;

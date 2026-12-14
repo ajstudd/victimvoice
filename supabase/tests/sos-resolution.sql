@@ -92,5 +92,33 @@ select public.vv_sos_delivery((:'claimed'::jsonb->>'job_id')::uuid,'SM0000000000
 reset role;
 select public.qa_assert((select count(*)=3 from public.vv_sos_jobs where purpose='resolution'), 'A late handoff queues exactly one more resolution');
 select public.qa_assert((select state='sent' from public.vv_sos_recipients where contact_id='20000000-0000-0000-0000-000000000301'),'Follow-up delivery leaves original SMS status intact');
+
+set local role authenticated;
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000302',true);
+select public.vv_sos_start('10000000-0000-0000-0000-000000000305','Fictional desk request',
+  '[]',null,false,false,false);
+select public.vv_sos_start('10000000-0000-0000-0000-000000000305','Fictional desk request',
+  '[]',null,false,false,false);
+select public.qa_assert(public.vv_sos_read('10000000-0000-0000-0000-000000000305') @>
+  '{"status":"active","recipients":[],"region_id":null,"latitude":null}', 'Desk-only requests sync with no contact or location information');
+do $$ begin
+  begin
+    perform public.vv_sos_start('10000000-0000-0000-0000-000000000306','Fictional request',
+      '[]',null,true,false,false);
+    raise exception 'Empty SMS recipients unexpectedly allowed';
+  exception when others then
+    if sqlerrm<>'Choose 1 to 5 contacts' then raise;end if;
+  end;
+end $$;
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000304',true);
+select public.qa_assert(not (public.vv_sos_list() @> '[{"id":"10000000-0000-0000-0000-000000000305"}]'),'An employee does not see unassigned desk requests');
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000305',true);
+select public.qa_assert(public.vv_sos_list()->0 @>
+  '{"id":"10000000-0000-0000-0000-000000000305","status":"active","region_id":null}', 'The superadmin sees the active desk request first in the unassigned queue');
+select public.qa_assert(public.vv_sos_list()->0 ? 'expires_at','The desk can distinguish aged-out requests');
+select public.qa_assert(public.vv_sos_read('10000000-0000-0000-0000-000000000305') @>
+  '{"details_allowed":false,"alias":null,"recipients":null}', 'Desk visibility preserves purpose-based privacy');
+reset role;
+select public.qa_assert(not exists(select 1 from public.vv_sos_jobs where event_id='10000000-0000-0000-0000-000000000305'),'Sending to the desk queues no SMS or push notification');
 select 'SOS resolution, privacy, late handoff and delivery checks passed' as result;
 rollback;

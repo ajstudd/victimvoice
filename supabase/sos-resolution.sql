@@ -284,7 +284,14 @@ declare
   geo_schema text;
   ddl text := $resolution_read$
 create or replace function public.vv_sos_list() returns jsonb language sql stable security definer set search_path='' as $$
- select coalesce(jsonb_agg(q),'[]') from(select e.id,e.created_at,e.status,e.region_id,e.routing,e.closed_at from public.vv_sos_events e where e.user_id=auth.uid() or public.vv2_incident_manager(e.id) or (public.vv_staff_mfa() and (public.vv_sos_can_respond(e.id,auth.uid()) or public.vv2_sos_received_resolution(e.id))) order by e.created_at desc limit 40) q;
+ select coalesce(jsonb_agg(q),'[]') from (
+   select e.id,e.created_at,e.expires_at,e.status,e.region_id,e.routing,e.closed_at
+   from public.vv_sos_events e
+   where e.user_id=auth.uid() or public.vv2_incident_manager(e.id)
+     or (public.vv_staff_mfa() and (public.vv_sos_can_respond(e.id,auth.uid()) or public.vv2_sos_received_resolution(e.id)))
+   order by (e.status='active' and e.expires_at>now()) desc,e.created_at desc,e.id
+   limit 40
+ ) q;
 $$;
 create or replace function public.vv_sos_read(p_id uuid) returns jsonb language plpgsql security definer set search_path='' as $$
 declare e public.vv_sos_events;own boolean;details boolean;

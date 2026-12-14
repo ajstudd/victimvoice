@@ -37,6 +37,7 @@ import type { AreaOption } from "@/shared/area-search";
 type Incident = {
   id: string;
   created_at: string;
+  expires_at?: string;
   status: string;
   region_id: string | null;
   routing: string;
@@ -111,10 +112,16 @@ type Payload = {
   dispatch: DispatchMember[];
   cap: Capabilities;
   checkedAt: number;
+  detailsError: string;
+  controlsError: string;
 };
 type Mutate = (name: string, args: Record<string, unknown>) => Promise<unknown>;
 const areaName = (id: string | null, areas: AreaOption[]) =>
-  areas.find((area) => area.id === id)?.name ?? "Area unavailable";
+  id === null ? "No area assigned" : areas.find((area) => area.id === id)?.name ?? "Area unavailable";
+const incidentStatus = (incident: Incident, checkedAt: number) =>
+  incident.status === "active" && incident.expires_at && Date.parse(incident.expires_at) <= checkedAt
+    ? "expired"
+    : incident.status;
 const time = (s: string) =>
   new Date(s).toLocaleTimeString("en-IN", {
     hour: "2-digit",
@@ -220,7 +227,9 @@ function Session({
     [tab, setTab] = useState("requests"),
     [query, setQuery] = useState(""),
     [regionFilter, setRegionFilter] = useState("all"),
-    [statusFilter, setStatusFilter] = useState("active"),
+    [statusFilter, setStatusFilter] = useState("all"),
+    [detailsError, setDetailsError] = useState(""),
+    [controlsError, setControlsError] = useState(""),
     [cap, setCap] = useState<Capabilities>(null),
     [checkedAt, setCheckedAt] = useState(() => Date.now());
   const mutation = useRef(false);
@@ -271,6 +280,7 @@ function Session({
       let alerts: DeskAlert[] = [],
         helperAlerts: DeskAlert[] = [];
       let cap: Capabilities = null;
+      let detailsError = "", controlsError = "";
       if (["admin", "volunteer", "police"].includes(role)) {
         const list = await client.rpc("vv_sos_list").abortSignal(signal);
         if (list.error) throw list.error;
@@ -282,7 +292,7 @@ function Session({
             client.rpc("vv_worker_console").abortSignal(signal),
           ]);
           if (a.error || b.error || c.error)
-            throw a.error || b.error || c.error;
+            controlsError = "Some responder or service-area controls could not load. Refresh to retry.";
           members = a.data || [];
           map = b.data || map;
           reviews = c.data?.workers || [];
@@ -293,14 +303,14 @@ function Session({
           const a = await client
             .rpc("vv_sos_read", { p_id: selected })
             .abortSignal(signal);
-          if (a.error) throw a.error;
-          detail = a.data;
-          if (role === "admin") {
+          if (a.error) detailsError = a.error.message;
+          else detail = a.data;
+          if (detail && role === "admin") {
             const b = await client
               .rpc("vv_dispatch_team", { p_event: selected })
               .abortSignal(signal);
-            if (b.error) throw b.error;
-            dispatch = b.data || [];
+            if (b.error) controlsError = "The responder team for this request could not load. Refresh to retry.";
+            else dispatch = b.data || [];
           }
         }
         try {
@@ -332,6 +342,8 @@ function Session({
         dispatch,
         cap,
         checkedAt: Date.now(),
+        detailsError,
+        controlsError,
       };
     },
     [selected, onRole],
@@ -347,7 +359,7 @@ function Session({
         ? `Safety request ${resolved[0].id.slice(0, 8)} was resolved.`
         : `${resolved.length} safety requests were resolved.`);
     }
-    activeRequests.current = new Set(r.rows.filter((row) => row.status === "active").map((row) => row.id));
+    activeRequests.current = new Set(r.rows.filter((row) => incidentStatus(row, r.checkedAt) === "active").map((row) => row.id));
     setIncidents(r.rows);
     setTeam(r.members);
     setAreas(r.map);
@@ -355,6 +367,8 @@ function Session({
     setRecord(r.detail);
     setDispatch(r.dispatch);
     setCap(r.cap);
+    setDetailsError(r.detailsError);
+    setControlsError(r.controlsError);
     setCheckedAt(r.checkedAt);
     setLoaded(true);
     setError("");
@@ -369,6 +383,8 @@ function Session({
     setReviews([]);
     setLoaded(false);
     setCap(null);
+    setDetailsError("");
+    setControlsError("");
     setError((e as Error).message);
   }, []);
   const changed = useCallback(() => {
@@ -376,6 +392,7 @@ function Session({
     setRecord(null);
     setIncidents([]);
     setDispatch([]);
+    setDetailsError("");
     setTeam([]);
     setAreas({ regions: [], agencies: [] });
     setReviews([]);
@@ -419,6 +436,7 @@ function Session({
   function choose(id: string | null) {
     setRecord(null);
     setDispatch([]);
+    setDetailsError("");
     setNotice("");
     setSelected(id);
   }
@@ -427,13 +445,13 @@ function Session({
   ).values());
   const visible = incidents.filter(
     (i) =>
-      (regionFilter === "all" || i.region_id === regionFilter) &&
-      (statusFilter === "all" || i.status === statusFilter) &&
+      (regionFilter === "all" || (regionFilter === "unassigned" ? i.region_id === null : i.region_id === regionFilter)) &&
+      (statusFilter === "all" || incidentStatus(i, checkedAt) === statusFilter) &&
       `${i.id} ${areaName(i.region_id, areaOptions)}`
         .toLowerCase()
-        .includes(query.toLowerCase()),
+        .includes(query.trim().toLowerCase()),
   );
-  const active = incidents.filter((i) => i.status === "active").length;
+  const active = incidents.filter((i) => incidentStatus(i, checkedAt) === "active").length;
   const reviewed = areas.regions.filter(
     (a) => a.volunteer_enabled && a.geometry,
   ).length;
@@ -463,6 +481,7 @@ function Session({
           {error}
         </p>
       )}
+      {controlsError && !hidden && <p className="tm-alert" role="status">{controlsError}</p>}
       {notice && (
         <p className="ed-success" role="status">
           <CheckCircle2 size={17} />
@@ -688,6 +707,7 @@ function Session({
                           }}
                         >
                           <option value="all">All areas</option>
+                          <option value="unassigned">No area assigned</option>
                           {areaOptions.map((r) => (
                             <option key={r.id} value={r.id}>
                               {r.name}
@@ -705,10 +725,11 @@ function Session({
                             choose(null);
                           }}
                         >
-                          <option value="active">Active</option>
                           <option value="all">All statuses</option>
+                          <option value="active">Active</option>
                           <option value="resolved">Resolved</option>
                           <option value="cancelled">Cancelled</option>
+                          <option value="expired">Expired</option>
                         </select>
                       </label>
                     </div>
@@ -724,14 +745,14 @@ function Session({
                           <span className="ed-request-top">
                             <strong>{areaName(i.region_id, areaOptions)}</strong>
                             <span
-                              className={`tm-status ${i.status === "active" ? "pending" : "approved"}`}
+                              className={`tm-status ${incidentStatus(i, checkedAt) === "active" ? "pending" : ""}`}
                             >
-                              {i.status}
+                              {incidentStatus(i, checkedAt)}
                             </span>
                           </span>
                           <span className="ed-request-reference">
                             Request {i.id.slice(0, 8)}{" "}
-                            <span>{time(i.created_at)}</span>
+                            <span>{new Date(i.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" })} · {time(i.created_at)}</span>
                           </span>
                           <span className="ed-routing">
                             <MapPin size={12} />
@@ -769,7 +790,9 @@ function Session({
                       title="Select a safety request"
                       text="Review its status, message delivery and authorized responder team here."
                     />
-                  ) : !record ? (
+                  ) : detailsError ? (
+                    <p className="tm-alert" role="alert">{detailsError}</p>
+                  ) : !record || record.id !== selected ? (
                     <div className="tm-loading ed-detail-loading">
                       <Loader2 size={20} className="tm-spin" />
                       Rechecking request access…
@@ -887,7 +910,8 @@ function RequestDetails({
   run: Mutate;
 }) {
   const [confirmResolve, setConfirmResolve] = useState(false);
-  const current = r.status === "active" && Date.parse(r.expires_at) > checkedAt;
+  const status = incidentStatus(r, checkedAt);
+  const current = status === "active";
   return (
     <>
       <div className="tm-panel-heading">
@@ -900,8 +924,8 @@ function RequestDetails({
             {time(r.created_at)}
           </p>
         </div>
-        <span className={`tm-status ${current ? "pending" : "approved"}`}>
-          {r.status}
+        <span className={`tm-status ${current ? "pending" : ""}`}>
+          {status}
         </span>
       </div>
       {role === "admin" && !r.details_allowed && current ? (

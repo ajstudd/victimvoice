@@ -5,6 +5,38 @@ import {
   freshSosLocation,
   type SosLocation,
 } from "../../../shared/sos.ts";
+
+export const SOS_DISPATCH_WINDOW = 5 * 60_000;
+
+export function usesCloudDispatch(preferences: SosPreferences) {
+  return preferences.relay || preferences.volunteers || preferences.police;
+}
+
+export function createDeskSos(
+  preferences: SosPreferences,
+  location: SosLocation | null,
+  uuid: () => string,
+  now: number,
+): LocalSos {
+  return {
+    id: uuid(),
+    createdAt: now,
+    status: "active",
+    cloudRequested: false,
+    deskRequested: true,
+    preferences: {
+      ...preferences,
+      alias: preferences.alias.trim() || "Person requesting help",
+      callback: "",
+      relay: false,
+      volunteers: false,
+      police: false,
+    },
+    location: freshSosLocation(location),
+    contacts: [],
+  };
+}
+
 export function createSos(
   preferences: SosPreferences,
   contacts: { id: string; name: string; phone: string }[],

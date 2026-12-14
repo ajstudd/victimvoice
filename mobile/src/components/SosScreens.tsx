@@ -7,6 +7,7 @@ import { router } from "expo-router";
 import { Page, T, Button, Row, Field, Notice, Badge, colors, s } from "./ui";
 import { useApp, uuid } from "../state/AppState";
 import { recordSosClosure } from "../lib/sos-closure";
+import { SOS_DISPATCH_WINDOW, usesCloudDispatch } from "../lib/create-sos";
 import { smsAccess, type SmsAccess } from "../lib/sms-permission";
 import { allowSms } from "../lib/native-sms";
 import { normalizePhone } from "../lib/safety";
@@ -314,6 +315,8 @@ export function ActiveSos() {
   const id = event?.id;
   const closing = useRef(false);
   const closure = vault.sosClosures?.find((entry) => entry.id === id);
+  const queuedForDesk = Boolean(event && (event.deskRequested || usesCloudDispatch(event.preferences)));
+  const dispatchExpired = Boolean(event && now - event.createdAt >= SOS_DISPATCH_WINDOW);
 
   const close = useCallback(async (status: "cancelled" | "resolved") => {
     if (!id || closing.current) return;
@@ -327,6 +330,17 @@ export function ActiveSos() {
       closing.current = false;
     }
   }, [id, save, session]);
+  async function shareWithDesk() {
+    if (!session || !event || Date.now() - event.createdAt >= SOS_DISPATCH_WINDOW) return;
+    try {
+      await save((v) => {
+        if (v.sos?.id !== event.id || v.sos.status !== "active") return v;
+        return { ...v, sos: { ...v.sos, deskRequested: true } };
+      });
+    } catch (error) {
+      setMessage((error as Error).message || "Could not queue the request for the Emergency desk.");
+    }
+  }
 
   const load = useCallback(
     async (signal: AbortSignal) => {
@@ -372,6 +386,28 @@ export function ActiveSos() {
             Reference {event.id.slice(0, 8)} ·{" "}
             {new Date(event.createdAt).toLocaleString()}
           </T>
+          {event.cloudCreated ? (
+            <Notice tone="success" text="Request recorded in the Emergency desk." />
+          ) : event.status === "active" && (
+            <View style={s.panel}>
+              <T kind="heading">Emergency desk</T>
+              <T>
+                {queuedForDesk && session
+                  ? dispatchExpired
+                    ? "The desk submission window expired before a server confirmation."
+                    : "Waiting for the server to confirm this request."
+                  : "This request is on your phone."}
+              </T>
+              {session && !queuedForDesk && !dispatchExpired && (
+                <Button title="Share this request with the Emergency desk" tone="outline"
+                  onPress={() => confirmAction(
+                    "Share with the Emergency desk?",
+                    "Authorized coordinators will be able to review this request and any included location. Your trusted contact details stay on your phone.",
+                    () => void shareWithDesk(),
+                  )} />
+              )}
+            </View>
+          )}
           {(event.location || event.preferences.includeLocation) && (
             <T kind="caption">
               {event.location ? "Location added to the alert." : "A fresh location was unavailable. The alert went ahead without it."}
@@ -401,7 +437,9 @@ export function ActiveSos() {
               </View>
             );
           })}
-          <Notice text="Sent/accepted is not the same as delivery or a person responding. Missing delivery reports stay unknown; they do not trigger repeated automatic sends." />
+          {event.contacts.length > 0 && (
+            <Notice text="Sent/accepted is not the same as delivery or a person responding. Missing delivery reports stay unknown; they do not trigger repeated automatic sends." />
+          )}
           {(event.preferences.volunteers || event.preferences.police) && (
             <View style={s.panel}>
               <T kind="heading">Nearby response</T>
@@ -443,7 +481,7 @@ export function ActiveSos() {
             </T>
           )}
           {event.status === "active" && event.cloudError && <Notice text={event.cloudError} tone="error" />}
-          {event.status === "active" && now - event.createdAt > 300000 && (
+          {event.status === "active" && dispatchExpired && (
             <Notice text="The five-minute dispatch window has expired. No new automatic messages will be started for this request." />
           )}
           <Button
