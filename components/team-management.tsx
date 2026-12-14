@@ -143,10 +143,18 @@ function Console({
   const [assignments, setAssignments] = useState<
     { request_id: string; accepted_at: string | null; acknowledge_by: string }[]
   >([]);
+  const [availabilityCheckedAt, setAvailabilityCheckedAt] = useState(Date.now);
+  const availableUntil = Math.max(
+    0,
+    ...(context?.memberships ?? []).filter((m) => m.role === "employee")
+      .map((m) => Date.parse(m.available_until ?? "") || 0),
+  );
+  const available = availableUntil > availabilityCheckedAt;
   const load = useCallback(async () => {
     const c = await supportRpc<WorkforceContext>("vv2_context");
     onRole(c.role);
     setContext(c);
+    setAvailabilityCheckedAt(Date.now());
     if (["superadmin", "admin", "employee"].includes(c.role)) {
       const [d, s, a] = await Promise.all([
         supportRpc<Data>("vv2_console"),
@@ -183,6 +191,11 @@ function Console({
       document.removeEventListener("visibilitychange", hide);
     };
   }, [load]);
+  useEffect(() => {
+    if (!available) return;
+    const timer = setTimeout(() => setAvailabilityCheckedAt(Date.now()), availableUntil - Date.now());
+    return () => clearTimeout(timer);
+  }, [available, availableUntil]);
   async function run(task: () => Promise<unknown>, success = "Saved.") {
     if (busy) return;
     setBusy(true);
@@ -268,25 +281,32 @@ function Console({
             </div>
           ))}
           {role === "employee" && (
-            <button
-              className="tm-button"
-              disabled={busy}
-              onClick={() =>
-                void run(
-                  () =>
-                    supportRpc("vv2_staff_availability", {
-                      p_on: !context.memberships.some(
-                        (m) =>
-                          m.available_until &&
-                          Date.parse(m.available_until) > Date.now(),
-                      ),
-                    }),
-                  "Availability updated for up to four hours.",
-                )
-              }
-            >
-              Toggle availability for assignments
-            </button>
+            <div className="tm-availability">
+              <div>
+                <h3>Assignment availability</h3>
+                <div className="tm-availability-state" role="status">
+                  <span className={available ? "tm-status approved" : "tm-status"}>
+                    {available ? "Available" : "Away"}
+                  </span>
+                  <span>
+                    {available
+                      ? `Until ${new Date(availableUntil).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`
+                      : "Available employees appear first for new assignments."}
+                  </span>
+                </div>
+                <p>Availability lasts four hours. You keep your current cases in either state.</p>
+              </div>
+              <button
+                className={available ? "tm-button tm-button-secondary" : "tm-button"}
+                disabled={busy}
+                onClick={() => void run(
+                  () => supportRpc("vv2_staff_availability", { p_on: !available }),
+                  "",
+                )}
+              >
+                {available ? "Mark away" : "Mark available"}
+              </button>
+            </div>
           )}
         </section>
       )}

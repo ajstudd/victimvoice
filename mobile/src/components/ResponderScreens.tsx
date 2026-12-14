@@ -273,13 +273,26 @@ function ResponderContent() {
     approved: boolean;
     display_name: string;
     kind: string;
-    duty_until: string;
+    duty_until: string | null;
+    position_at: string | null;
   } | null>(null);
   const [offers, setOffers] = useState<
     { id: string; status: string; region_id: string; created_at: string }[]
   >([]);
-  const [message, setMessage] = useState("");
+  const [feedback, setFeedback] = useState<{ text: string; tone: "success" | "error" } | null>(null);
+  const [syncError, setSyncError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [dutyCheckedAt, setDutyCheckedAt] = useState(Date.now);
+  const dutyEndsAt = Date.parse(profile?.duty_until ?? "");
+  const locationFreshUntil = Date.parse(profile?.position_at ?? "") + 5 * 60_000;
+  const onDuty = Boolean(profile?.approved && dutyEndsAt > dutyCheckedAt);
+  const locationFresh = onDuty && locationFreshUntil > dutyCheckedAt;
+  const nextDutyChange = locationFresh ? Math.min(dutyEndsAt, locationFreshUntil) : dutyEndsAt;
+  useEffect(() => {
+    if (!onDuty) return;
+    const timer = setTimeout(() => setDutyCheckedAt(Date.now()), nextDutyChange - Date.now());
+    return () => clearTimeout(timer);
+  }, [onDuty, nextDutyChange]);
   const load = useCallback(
     async (signal: AbortSignal) => {
       if (!session) return null;
@@ -299,26 +312,30 @@ function ResponderContent() {
     const data = r as { profile: typeof profile; offers: typeof offers };
     setProfile(data.profile);
     setOffers(data.offers || []);
-    setMessage("");
+    setDutyCheckedAt(Date.now());
+    setSyncError("");
   }, []);
   const failed = useCallback(
-    (e: unknown) => setMessage((e as Error).message),
+    (e: unknown) => setSyncError((e as Error).message),
     [],
   );
   const refresh = useConversationSync(load, receive, failed);
-  async function run(fn: () => Promise<void>, text: string) {
+  async function run(fn: () => Promise<void>, text?: string) {
     if (busy || !session) return;
     setBusy(true);
+    setFeedback(null);
     try {
       await fn();
-      setMessage(text);
+      if (text) setFeedback({ text, tone: "success" });
       refresh();
     } catch (e) {
-      setMessage((e as Error).message);
+      setFeedback({ text: (e as Error).message, tone: "error" });
     } finally {
       setBusy(false);
     }
   }
+  const time = (ms: number) =>
+    new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   return (
     <Page back title="Emergency responder" onRefresh={refresh}>
       <Badge label="EMERGENCY RESPONDER" />
@@ -350,6 +367,14 @@ function ResponderContent() {
               />
               {profile.approved && (
                 <>
+                  <Notice
+                    tone={locationFresh ? "success" : "plain"}
+                    text={!onDuty
+                      ? "Off duty. Go on duty to receive eligible nearby SOS offers."
+                      : locationFresh
+                        ? `On duty until ${time(dutyEndsAt)}. Refresh your location by ${time(locationFreshUntil)} to keep receiving new SOS offers.`
+                        : `Location refresh needed. Duty ends at ${time(dutyEndsAt)}. Refresh your location to receive new SOS offers.`}
+                  />
                   <Button
                     title="Register this phone for push"
                     busy={busy}
@@ -361,7 +386,7 @@ function ResponderContent() {
                     }
                   />
                   <Button
-                    title="Go on duty / refresh availability"
+                    title={onDuty ? "Refresh location and duty" : "Go on duty"}
                     busy={busy}
                     onPress={() =>
                       run(async () => {
@@ -375,28 +400,26 @@ function ResponderContent() {
                           },
                         );
                         if (r.error) throw r.error;
-                      }, "Availability recorded for 15 minutes. Refresh while available; matching requires a location no older than five minutes.")
+                      })
                     }
                   />
-                  <Button
-                    title="Go off duty"
-                    tone="outline"
-                    busy={busy}
-                    onPress={() =>
-                      run(async () => {
-                        const r = await accountClient(session).rpc(
-                          "vv_sos_duty",
-                          { p_on: false },
-                        );
-                        if (r.error) throw r.error;
-                      }, "You are off duty.")
-                    }
-                  />
-                  <T kind="caption">
-                    {profile.duty_until
-                      ? `Duty ends ${new Date(profile.duty_until).toLocaleTimeString()}`
-                      : "Not currently on duty"}
-                  </T>
+                  {onDuty && (
+                    <Button
+                      title="Go off duty"
+                      tone="outline"
+                      busy={busy}
+                      onPress={() =>
+                        run(async () => {
+                          const r = await accountClient(session).rpc(
+                            "vv_sos_duty",
+                            { p_on: false },
+                          );
+                          if (r.error) throw r.error;
+                        })
+                      }
+                    />
+                  )}
+                  {feedback && <Notice text={feedback.text} tone={feedback.tone} />}
                 </>
               )}
             </>
@@ -422,7 +445,7 @@ function ResponderContent() {
           )}
         </>
       )}
-      {Boolean(message) && <Notice text={message} />}
+      {!!syncError && <Notice text={syncError} tone="error" />}
     </Page>
   );
 }
