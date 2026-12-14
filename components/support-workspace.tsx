@@ -610,6 +610,9 @@ function CaseWorkspace({
         )}
       </section>
     );
+  const areaRouting = (
+    <CaseRouting id={id} scopeId={row.scope_id ?? null} suggestedScopeId={row.requested_scope_id} onSaved={onAreaSaved} />
+  );
   return (
     <>
       <section className="support-case-workspace">
@@ -628,7 +631,12 @@ function CaseWorkspace({
               {row.harassment_type.replaceAll("_", " ")} · Opened{" "}
               {new Date(row.created_at).toLocaleDateString()}
             </span>
-            {row.requested_area && <p>Requested area · {row.requested_area}</p>}
+            <p className="support-case-area">
+              Assigned area · <strong>{row.assigned_area ?? (row.scope_id ? "Name unavailable" : "Unassigned")}</strong>
+            </p>
+            {row.requested_area && row.requested_scope_id !== row.scope_id && (
+              <p className="support-case-area">Requested area · {row.requested_area}</p>
+            )}
           </div>
           <span className={`support-priority priority-${row.severity_level}`}>
             {row.severity_level} priority
@@ -670,9 +678,8 @@ function CaseWorkspace({
               {error}
             </p>
           )}
-          <CaseRouting id={id} scopeId={row.scope_id ?? null} suggestedScopeId={row.requested_scope_id} onSaved={onAreaSaved} />
           <details className="support-mobile-details">
-            <summary>Case status & assigned team</summary>
+            <summary>Case details</summary>
             <label>
               Case status
               <select
@@ -688,6 +695,7 @@ function CaseWorkspace({
                 <option value="closed">Closed</option>
               </select>
             </label>
+            {areaRouting}
             <p className="support-helper">
               {row.team?.map((p) => p.display_name).join(", ") ||
                 "Area coordinator support only."}
@@ -773,6 +781,7 @@ function CaseWorkspace({
             <option value="closed">Closed</option>
           </select>
         </label>
+        <div className="support-context-section">{areaRouting}</div>
         <div className="support-context-section">
           <h4>Assigned team</h4>
           {row.team?.length ? (

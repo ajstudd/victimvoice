@@ -16,18 +16,21 @@ export function CaseRouting({ id, scopeId, suggestedScopeId, onSaved }: {
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [opened, setOpened] = useState(!scopeId);
   useEffect(() => {
+    if (!opened) return;
     let active = true;
     void supportRpc<AreaOption[]>("vv2_case_routing_areas", { p_request: id })
       .then((items) => { if (active) setAreas(items); })
       .catch((cause) => { if (active) setError(supportError(cause)); });
     return () => { active = false; };
-  }, [id]);
+  }, [id, opened]);
 
   const choices = areas?.filter(({ id }) => id !== scopeId) ?? null;
   const canSave = !busy && Boolean(choices?.some(({ id }) => id === destination)) && reason.trim().length >= 15;
   return (
-    <details className="support-routing" open={!scopeId || undefined}>
+    <details className="support-routing" open={!scopeId || undefined}
+      onToggle={(event) => { if (event.currentTarget.open) setOpened(true); }}>
       <summary>{scopeId ? "Change service area" : "Assign service area"}</summary>
       <p>{scopeId
         ? "Changing the area ends existing staff assignments and file grants."

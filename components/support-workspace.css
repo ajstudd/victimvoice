@@ -435,6 +435,16 @@
   font-size: 11px;
   text-transform: capitalize;
 }
+.support-case-area {
+  margin-top: 6px;
+  color: var(--support-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.support-case-area strong {
+  color: var(--support-ink);
+  font-weight: 600;
+}
 .support-case-tabs {
   display: flex;
   gap: 20px;
@@ -1188,6 +1198,9 @@
   .support-welcome {
     display: none;
   }
+  .has-selected-case > .support-welcome {
+    display: flex;
+  }
   .support-team-panel {
     padding: 24px 16px;
   }
@@ -1383,10 +1396,11 @@
 .support-app .case-chat-message {
   margin-top: 12px;
 }
-.support-original-account[open] ~ .case-chat {
+.support-original-account[open] ~ .case-chat,
+.support-mobile-details[open] ~ .case-chat {
   min-height: 170px;
 }
-.support-case-body.is-conversation:has(.support-original-account[open]) {
+.support-case-body.is-conversation:has(.support-original-account[open], .support-mobile-details[open]) {
   overflow: auto;
 }
 
@@ -1421,6 +1435,7 @@
 .support-routing label {
   display: grid;
   gap: 4px;
+  margin: 0;
 }
 .support-routing textarea {
   min-width: 0;

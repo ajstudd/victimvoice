@@ -33,7 +33,7 @@ select public.qa_assert(public.vv_list_cases() @> jsonb_build_array(jsonb_build_
 select public.qa_assert(not exists(select 1 from jsonb_array_elements(public.vv_list_cases()) where value ? 'requested_scope_id'), 'Location hints require opening the case');
 select public.qa_denied(format('select public.vv_open_case(%L)',:'unrouted_case'));
 select public.vv2_purpose_access(:'unrouted_case','case','Review the selected location before assigning an area');
-select public.qa_assert(public.vv_open_case(:'unrouted_case') @> jsonb_build_object('requested_scope_id',:'custom','requested_area','Fictional service area'), 'An audited case view shows the requested area');
+select public.qa_assert(public.vv_open_case(:'unrouted_case') @> jsonb_build_object('assigned_area',null,'requested_scope_id',:'custom','requested_area','Fictional service area'), 'A requested area does not appear as an assigned area in an unassigned case');
 select public.qa_assert(public.vv2_public_response_areas() @> jsonb_build_array(jsonb_build_object('id',:'custom','name','Fictional service area')), 'Routing list is driven by the active catalog');
 select public.vv2_configure_scope_intake(:'draft',1,false,true,'https://draft.example.test');
 select public.vv2_remove_scope(:'draft',2,false);
@@ -69,6 +69,12 @@ values('Fictional request for direct intake','other','medium',:'custom') returni
 select public.qa_assert(exists(select 1 from public.support_requests where id=:'routed_case' and requested_scope_id=:'custom' and scope_id=:'custom'), 'An area with direct intake receives its request');
 
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000401',true);
+select public.vv2_purpose_access(:'routed_case','case','Check the region assigned by direct intake');
+select public.qa_assert(public.vv_open_case(:'routed_case') @> '{"assigned_area":"Fictional service area"}', 'A direct intake case shows its current assigned area');
+select public.vv2_set_case_scope(:'routed_case',:'district','Route the case to the district team');
+select public.qa_denied(format('select public.vv_open_case(%L)',:'routed_case'));
+select public.vv2_purpose_access(:'routed_case','case','Verify the new area after the handoff');
+select public.qa_assert(public.vv_open_case(:'routed_case') @> '{"assigned_area":"Fictional district","requested_area":"Fictional service area"}', 'The current and requested areas remain distinct after a handoff');
 select public.vv2_remove_scope(:'custom',6,true);
 select public.qa_denied(format('select public.vv2_remove_scope(%L,7,false)',:'custom'));
 select public.vv2_reactivate_scope(:'custom',7);

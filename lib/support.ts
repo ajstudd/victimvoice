@@ -6,6 +6,7 @@ export type StaffRole = "admin" | "volunteer" | "case_worker" | "none";
 export type CaseSummary = {
   id: string;
   scope_id?: string | null;
+  assigned_area?: string | null;
   requested_scope_id?: string | null;
   requested_area?: string | null;
   description: string;

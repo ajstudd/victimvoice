@@ -885,14 +885,17 @@ declare result jsonb;
 begin
  if not public.vv_can_access_case(p_request_id) then raise exception 'Case access denied' using errcode='42501';end if;
  select jsonb_build_object('id',r.id,'description',r.description,'status',r.status,'harassment_type',r.harassment_type,'severity_level',r.severity_level,'created_at',r.created_at,'scope_id',r.scope_id,'allow_volunteer_support',false,'staff_media_allowed',r.staff_media_allowed,
- 'requested_scope_id',r.requested_scope_id,'requested_area',requested.name,
+ 'assigned_area',assigned.name,'requested_scope_id',r.requested_scope_id,'requested_area',requested.name,
  'team',(select coalesce(jsonb_agg(t),'[]') from(
  select a.user_id,p.display_name,'employee'::text as role,p.organisation,a.accepted_at from public.vv_case_assignments a join public.vv_staff_profiles p using(user_id) where a.request_id=r.id and a.active and a.expires_at>now() and (a.accepted_at is not null or a.acknowledge_by>now()) and public.vv2_staff_valid(a.user_id,'employee',r.scope_id) and not public.vv_worker_blocked(r.user_id,a.user_id)
  union select l.user_id,public.vv2_name(l.user_id),'oversight','Staff coordinator',now() from public.vv_oversight_leases l where l.kind='case' and l.resource_id=r.id and l.expires_at>now() and (public.vv2_superadmin(l.user_id) or public.vv2_staff_valid(l.user_id,'admin',r.scope_id)
    or (r.scope_id is null and r.status not in ('closed','resolved') and exists(
      select 1 from public.vv_staff_memberships m where m.user_id=l.user_id and m.role='admin' and m.enabled
        and public.vv2_staff_valid(l.user_id,'admin',m.scope_id)))) and not public.vv_worker_blocked(r.user_id,l.user_id)) t)) into result
- from public.support_requests r left join public.vv_operating_scopes requested on requested.id=r.requested_scope_id where r.id=p_request_id;
+ from public.support_requests r
+ left join public.vv_operating_scopes assigned on assigned.id=r.scope_id
+ left join public.vv_operating_scopes requested on requested.id=r.requested_scope_id
+ where r.id=p_request_id;
  if public.vv_can_work_case(p_request_id) then perform public.vv_log_case(p_request_id,'case_opened');end if;return result;
 end $$;
 create or replace function public.vv_list_staff() returns jsonb language plpgsql stable security definer set search_path='' as $$
