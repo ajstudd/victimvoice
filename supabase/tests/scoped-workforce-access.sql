@@ -127,10 +127,22 @@ select public.qa_denied($q$select public.vv_open_evidence('20000000-0000-0000-00
 select public.qa_denied($q$select public.vv_assign_case('10000000-0000-0000-0000-000000000101','00000000-0000-0000-0000-000000000107')$q$);
 select public.qa_denied($q$select public.vv_assign_case('10000000-0000-0000-0000-000000000101','00000000-0000-0000-0000-000000000106')$q$);
 select public.vv_assign_case('10000000-0000-0000-0000-000000000101','00000000-0000-0000-0000-000000000105');
+select public.qa_assert(public.vv_open_case('10000000-0000-0000-0000-000000000101')->'team' @>
+  '[{"user_id":"00000000-0000-0000-0000-000000000105","assigned_by":"MP admin"}]', 'The manager sees which coordinator made the assignment');
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000106',true);
+select public.qa_assert(public.vv_list_cases(0,'','10000000-0000-0000-0000-000000000101')='[]'::jsonb,'Other employees cannot see the pending assignment');
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000105',true);
+select public.qa_assert(public.vv_list_cases(0,'','10000000-0000-0000-0000-000000000101') @>
+  '[{"id":"10000000-0000-0000-0000-000000000101","description":"New assignment","harassment_type":null,"message_count":0,"evidence_count":0,"pending_assignment":{"assigned_by":"MP admin"}}]', 'The inbox exposes safe assignment metadata before acknowledgment');
+select public.qa_assert(public.vv_list_cases(0,'','Fictional private description')='[]'::jsonb,'An unacknowledged assignment cannot reveal private search matches');
 select public.qa_denied($q$select public.vv_open_case('10000000-0000-0000-0000-000000000101')$q$);
+select public.qa_denied($q$select public.vv_accept_case('10000000-0000-0000-0000-000000000101',false)$q$);
 select public.vv_accept_case('10000000-0000-0000-0000-000000000101',true);
 select public.qa_assert(public.vv_can_work_case('10000000-0000-0000-0000-000000000101'),'Employee accepted case');
+select public.qa_assert(public.vv_list_cases(0,'','10000000-0000-0000-0000-000000000101') @>
+  '[{"description":"Fictional private description","pending_assignment":null}]','The assigned case appears normally after acknowledgment');
+select public.qa_assert(public.vv_open_case('10000000-0000-0000-0000-000000000101')->'team' @>
+  '[{"user_id":"00000000-0000-0000-0000-000000000105","assigned_by":"MP admin"}]', 'The opened case still shows the assigner to the employee');
 select public.qa_assert(not exists(select 1 from public.support_requests),'Employee cannot read raw contact identities');
 select public.qa_denied($q$select public.vv_open_evidence('20000000-0000-0000-0000-000000000101')$q$);
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000101',true);
@@ -145,6 +157,7 @@ select public.qa_denied($q$select public.vv_set_case_staff_media('10000000-0000-
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000101',true);
 select public.vv_set_case_staff_media('10000000-0000-0000-0000-000000000101',false);
 select public.qa_assert(public.vv_open_case('10000000-0000-0000-0000-000000000101')->'staff_media_allowed'='false'::jsonb,'Owner sees the saved chat media setting');
+select public.qa_assert(not exists(select 1 from jsonb_array_elements(public.vv_open_case('10000000-0000-0000-0000-000000000101')->'team') member where member->>'assigned_by' is not null),'The survivor response excludes internal assignment attribution');
 select public.qa_assert(public.vv_open_evidence('20000000-0000-0000-0000-000000000101')->>'url'='https://example.test/private','Owner keeps media access when chat-wide staff access is off');
 select public.qa_denied($q$select public.vv_set_evidence_grant('20000000-0000-0000-0000-000000000101','00000000-0000-0000-0000-000000000105',true)$q$);
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000105',true);

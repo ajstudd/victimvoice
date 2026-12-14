@@ -3,6 +3,10 @@ import type { WorkforceContext } from "./workforce";
 import { getSupabase } from "./supabase";
 import type { EvidenceItem } from "@/shared/evidence";
 export type StaffRole = "admin" | "volunteer" | "case_worker" | "none";
+export type PendingAssignment = {
+  acknowledge_by: string;
+  assigned_by: string;
+};
 export type CaseSummary = {
   id: string;
   scope_id?: string | null;
@@ -11,12 +15,13 @@ export type CaseSummary = {
   requested_area?: string | null;
   description: string;
   status: string;
-  harassment_type: string;
+  harassment_type: string | null;
   severity_level: string;
   created_at: string;
   allow_volunteer_support: boolean;
   message_count?: number;
   evidence_count?: number;
+  pending_assignment?: PendingAssignment | null;
   team?: StaffMember[];
 };
 export type StaffMember = {
@@ -28,6 +33,7 @@ export type StaffMember = {
   languages?: string;
   skills?: string;
   available_until?: string;
+  assigned_by?: string | null;
 };
 export type CaseActivity = {
   id: string;

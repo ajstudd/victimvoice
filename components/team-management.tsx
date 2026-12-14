@@ -141,7 +141,7 @@ function Console({
     [reference, setReference] = useState(""),
     [reason, setReason] = useState("");
   const [assignments, setAssignments] = useState<
-    { request_id: string; accepted_at: string | null; acknowledge_by: string }[]
+    { request_id: string; accepted_at: string | null }[]
   >([]);
   const [availabilityCheckedAt, setAvailabilityCheckedAt] = useState(Date.now);
   const availableUntil = Math.max(
@@ -654,35 +654,9 @@ function Console({
           {assignments.map((a) => (
             <article key={a.request_id} style={{ padding: 16 }}>
               <code>#{a.request_id.slice(0, 8)}</code>
-              {a.accepted_at ? (
-                <Link
-                  className="tm-text-button"
-                  href={"/admin/dashboard?id=" + a.request_id}
-                >
-                  Open conversation
-                </Link>
-              ) : (
-                <button
-                  className="tm-button"
-                  disabled={busy}
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        "Can you take this case without a conflict of interest?",
-                      )
-                    )
-                      void run(() =>
-                        supportRpc("vv_accept_case", {
-                          p_request_id: a.request_id,
-                          p_no_conflict: true,
-                        }),
-                      );
-                  }}
-                >
-                  Acknowledge · due{" "}
-                  {new Date(a.acknowledge_by).toLocaleTimeString()}
-                </button>
-              )}
+              <Link className="tm-text-button" href={"/admin/dashboard?id=" + a.request_id}>
+                {a.accepted_at ? "Open conversation" : "Review assignment"}
+              </Link>
             </article>
           ))}
         </section>

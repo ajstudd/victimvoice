@@ -877,8 +877,34 @@ drop policy if exists admin_update_status on public.support_requests;
 create or replace function public.vv_list_cases(p_page integer default 0,p_status text default '',p_search text default '') returns jsonb language plpgsql security definer set search_path='' as $$
 begin
  if not public.vv_staff_mfa() or public.vv_staff_role()='none' then raise exception 'Verified support access required';end if;
- return(select coalesce(jsonb_agg(q),'[]') from(select r.id,case when public.vv_can_work_case(r.id) then left(r.description,180) when r.scope_id is null then 'Awaiting service area' else 'Private request · record a purpose to open' end as description,r.status,r.harassment_type,r.severity_level,r.created_at,r.scope_id,false as allow_volunteer_support,case when r.scope_id is null and not public.vv_can_work_case(r.id) then 0 else (select count(*) from public.comments c where c.request_id=r.id) end as message_count,(select count(*) from public.vv_case_evidence e where e.request_id=r.id and e.ready and public.vv_can_view_evidence(e.id)) as evidence_count from public.support_requests r
- where (public.vv2_case_manager(r.id) or public.vv2_can_triage_unassigned(r.id) or public.vv_can_work_case(r.id)) and not public.vv_worker_blocked(r.user_id,auth.uid()) and (p_status='' or r.status=p_status) and (p_search='' or r.id::text ilike '%'||left(p_search,80)||'%' or (public.vv_can_work_case(r.id) and r.description ilike '%'||left(p_search,80)||'%')) order by case r.severity_level when 'critical' then 0 when 'high' then 1 else 2 end,r.created_at limit 25 offset greatest(0,least(p_page,10000))*25) q);
+ return (select coalesce(jsonb_agg(q),'[]') from (
+   select r.id, r.status, r.severity_level, r.created_at, r.scope_id,
+     false as allow_volunteer_support,
+     case when a.request_id is null then r.harassment_type end as harassment_type,
+     case when a.request_id is not null then 'New assignment'
+          when access.can_work then left(r.description,180)
+          when r.scope_id is null then 'Awaiting service area'
+          else 'Private request · record a purpose to open' end as description,
+     case when a.request_id is not null then jsonb_build_object(
+       'acknowledge_by',a.acknowledge_by,'assigned_by',coalesce(nullif(public.vv2_name(a.assigned_by),'Case owner'),'Staff coordinator')
+     ) end as pending_assignment,
+     case when a.request_id is not null or (r.scope_id is null and not access.can_work) then 0
+          else (select count(*) from public.comments c where c.request_id=r.id) end as message_count,
+     case when a.request_id is not null then 0
+          else (select count(*) from public.vv_case_evidence e where e.request_id=r.id and e.ready and public.vv_can_view_evidence(e.id)) end as evidence_count
+   from public.support_requests r
+   cross join lateral (select public.vv_can_work_case(r.id) as can_work) access
+   left join public.vv_case_assignments a on a.request_id=r.id and a.user_id=auth.uid()
+     and a.active and a.accepted_at is null and a.acknowledge_by>now() and a.expires_at>now()
+     and r.status not in('closed','resolved') and public.vv2_employee_scope(r.scope_id)
+   where (a.request_id is not null or public.vv2_case_manager(r.id) or public.vv2_can_triage_unassigned(r.id) or access.can_work)
+     and not public.vv_worker_blocked(r.user_id,auth.uid())
+     and (p_status='' or r.status=p_status)
+     and (p_search='' or r.id::text ilike '%'||left(p_search,80)||'%'
+       or (a.request_id is null and access.can_work and r.description ilike '%'||left(p_search,80)||'%'))
+   order by (a.request_id is not null) desc, case r.severity_level when 'critical' then 0 when 'high' then 1 else 2 end,r.created_at,r.id
+   limit 25 offset greatest(0,least(p_page,10000))*25
+ ) q);
 end $$;
 create or replace function public.vv_open_case(p_request_id uuid) returns jsonb language plpgsql security definer set search_path='' as $$
 declare result jsonb;
@@ -887,8 +913,11 @@ begin
  select jsonb_build_object('id',r.id,'description',r.description,'status',r.status,'harassment_type',r.harassment_type,'severity_level',r.severity_level,'created_at',r.created_at,'scope_id',r.scope_id,'allow_volunteer_support',false,'staff_media_allowed',r.staff_media_allowed,
  'assigned_area',assigned.name,'requested_scope_id',r.requested_scope_id,'requested_area',requested.name,
  'team',(select coalesce(jsonb_agg(t),'[]') from(
- select a.user_id,p.display_name,'employee'::text as role,p.organisation,a.accepted_at from public.vv_case_assignments a join public.vv_staff_profiles p using(user_id) where a.request_id=r.id and a.active and a.expires_at>now() and (a.accepted_at is not null or a.acknowledge_by>now()) and public.vv2_staff_valid(a.user_id,'employee',r.scope_id) and not public.vv_worker_blocked(r.user_id,a.user_id)
- union select l.user_id,public.vv2_name(l.user_id),'oversight','Staff coordinator',now() from public.vv_oversight_leases l where l.kind='case' and l.resource_id=r.id and l.expires_at>now() and (public.vv2_superadmin(l.user_id) or public.vv2_staff_valid(l.user_id,'admin',r.scope_id)
+ select a.user_id,p.display_name,'employee'::text as role,p.organisation,a.accepted_at,
+   case when (a.user_id=auth.uid() or public.vv2_case_manager(r.id)) and public.vv_can_work_case(r.id)
+     then coalesce(nullif(public.vv2_name(a.assigned_by),'Case owner'),'Staff coordinator') end as assigned_by
+ from public.vv_case_assignments a join public.vv_staff_profiles p using(user_id) where a.request_id=r.id and a.active and a.expires_at>now() and (a.accepted_at is not null or a.acknowledge_by>now()) and public.vv2_staff_valid(a.user_id,'employee',r.scope_id) and not public.vv_worker_blocked(r.user_id,a.user_id)
+ union select l.user_id,public.vv2_name(l.user_id),'oversight','Staff coordinator',now(),null::text from public.vv_oversight_leases l where l.kind='case' and l.resource_id=r.id and l.expires_at>now() and (public.vv2_superadmin(l.user_id) or public.vv2_staff_valid(l.user_id,'admin',r.scope_id)
    or (r.scope_id is null and r.status not in ('closed','resolved') and exists(
      select 1 from public.vv_staff_memberships m where m.user_id=l.user_id and m.role='admin' and m.enabled
        and public.vv2_staff_valid(l.user_id,'admin',m.scope_id)))) and not public.vv_worker_blocked(r.user_id,l.user_id)) t)) into result

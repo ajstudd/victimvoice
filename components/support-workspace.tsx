@@ -5,6 +5,7 @@ import { CaseRouting } from "./case-routing";
 import { workforceLabel, type WorkforceContext } from "@/lib/workforce";
 import { StaffMfa } from "@/components/staff-mfa";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { AssignmentAcknowledgment } from "./assignment-acknowledgment";
 import { useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -73,32 +74,9 @@ export function SupportWorkspace() {
 }
 function WorkspaceSession() {
   const allowed = useAdminAuth();
-  useEffect(() => {
-    if (!allowed) return;
-    let live = true;
-    const load = async () => {
-      try {
-        const rows =
-          await supportRpc<{ accepted_at: string | null }[]>(
-            "vv_my_assignments",
-          );
-        if (live)
-          setPendingAssignments(rows.filter((r) => !r.accepted_at).length);
-      } catch {
-        if (live) setPendingAssignments(0);
-      }
-    };
-    void load();
-    const t = setInterval(() => void load(), 15000);
-    return () => {
-      live = false;
-      clearInterval(t);
-    };
-  }, [allowed]);
   const params = useSearchParams();
   const router = useRouter();
   const selectedId = params.get("id");
-  const [pendingAssignments, setPendingAssignments] = useState(0);
   const [role, setRole] = useState<StaffRole>("none");
   const [identity, setIdentity] = useState<{
     name: string;
@@ -177,27 +155,33 @@ function WorkspaceSession() {
   useEffect(() => {
     if (!allowed) return;
     let active = true;
+    let fetching = false;
     setLoading(true);
-    listCases(page, status, term)
-      .then((data) => {
+    const load = async () => {
+      if (fetching) return;
+      fetching = true;
+      try {
+        const data = await listCases(page, status, term);
         if (active) {
           setRows(data);
           setError("");
         }
-      })
-      .catch((e) => {
-        if (active) {
-          setRows([]);
-          setError(supportError(e));
-        }
-      })
-      .finally(() => {
+      } catch (e) {
+        if (active) setError(supportError(e));
+      } finally {
+        fetching = false;
         if (active) setLoading(false);
-      });
+      }
+    };
+    void load();
+    const timer = setInterval(() => {
+      if (!document.hidden && role === "case_worker") void load();
+    }, 15000);
     return () => {
       active = false;
+      clearInterval(timer);
     };
-  }, [allowed, page, status, term, revision]);
+  }, [allowed, page, status, term, revision, role]);
   const refresh = useCallback(() => setRevision((v) => v + 1), []);
   const [routingNotice, setRoutingNotice] = useState("");
   const areaSaved = () => {
@@ -206,18 +190,26 @@ function WorkspaceSession() {
     refresh();
   };
   const listedCase = rows.find((r) => r.id === selectedId);
-  const [linkedCase, setLinkedCase] = useState<CaseSummary | null>(null);
+  const [linkedCase, setLinkedCase] = useState<{ id: string; row: CaseSummary | null } | null>(null);
   useEffect(() => {
     if (!allowed || !selectedId || listedCase) return;
     let active = true;
     void listCases(0, "", selectedId)
       .then((data) => {
-        if (active) setLinkedCase(data.find((r) => r.id === selectedId) ?? null);
+        if (active) setLinkedCase({ id: selectedId, row: data.find((r) => r.id === selectedId) ?? null });
       })
-      .catch(() => { if (active) setLinkedCase(null); });
+      .catch(() => { if (active) setLinkedCase({ id: selectedId, row: null }); });
     return () => { active = false; };
   }, [allowed, selectedId, listedCase, revision]);
-  const selectedScope = (listedCase ?? (linkedCase?.id === selectedId ? linkedCase : null))?.scope_id;
+  const selectedCase = listedCase ?? (linkedCase?.id === selectedId ? linkedCase?.row : null);
+  const pendingAssignment = selectedCase?.pending_assignment;
+  function acknowledged(id: string) {
+    setRows((current) => current.map((row) => row.id === id ? { ...row, pending_assignment: null } : row));
+    setLinkedCase((current) => current?.id === id && current.row
+      ? { id, row: { ...current.row, pending_assignment: null } }
+      : current);
+    refresh();
+  }
   const select = (id: string) => {
     setRoutingNotice("");
     router.replace(`/admin/dashboard?id=${encodeURIComponent(id)}`);
@@ -296,11 +288,6 @@ function WorkspaceSession() {
           <Link className="support-secondary-button support-inbox-team" href="/admin/team">
             <UsersRound size={17} aria-hidden="true" />
             <span className="flex-1">Team & assignments</span>
-            {pendingAssignments > 0 && (
-              <span className="support-inbox-team-count">
-                {pendingAssignments}<span className="sr-only"> to acknowledge</span>
-              </span>
-            )}
             <ChevronRight size={15} aria-hidden="true" />
           </Link>
           <label className="support-search">
@@ -347,7 +334,7 @@ function WorkspaceSession() {
             ) : rows.length ? (
               rows.map((row) => (
                 <button
-                  className={`support-case-row ${selectedId === row.id ? "is-selected" : ""}`}
+                  className={`support-case-row ${row.pending_assignment ? "is-pending-assignment" : ""} ${selectedId === row.id ? "is-selected" : ""}`}
                   key={row.id}
                   onClick={() => select(row.id)}
                   aria-current={selectedId === row.id ? "true" : undefined}
@@ -362,17 +349,25 @@ function WorkspaceSession() {
                       {timeAgo(row.created_at)}
                     </time>
                   </span>
-                  <p>{row.description}</p>
+                  {row.pending_assignment ? (
+                    <p><strong>Acknowledge assignment</strong>Assigned by {row.pending_assignment.assigned_by}</p>
+                  ) : (
+                    <p>{row.description}</p>
+                  )}
                   <span className="support-case-row-bottom">
                     <span className={`support-status status-${row.status}`}>
-                      {statusName(row.status)}
+                      {row.pending_assignment ? "New assignment" : statusName(row.status)}
                     </span>
                     <span>
                       #{row.id.slice(0, 8).toUpperCase()}
-                      <MessageSquare size={12} />
-                      {row.message_count || 0}
-                      <Paperclip size={12} />
-                      {row.evidence_count || 0}
+                      {row.pending_assignment ? <ChevronRight size={14} aria-hidden="true" /> : (
+                        <>
+                          <MessageSquare size={12} />
+                          {row.message_count || 0}
+                          <Paperclip size={12} />
+                          {row.evidence_count || 0}
+                        </>
+                      )}
                     </span>
                   </span>
                 </button>
@@ -383,7 +378,7 @@ function WorkspaceSession() {
                 <p>No cases here yet.</p>
                 <span>
                   {role !== "admin"
-                    ? "Acknowledge new assignments in Team & assignments before opening the conversation."
+                    ? "New assignments will appear here."
                     : "New support requests will appear in this queue."}
                 </span>
               </div>
@@ -413,11 +408,20 @@ function WorkspaceSession() {
           </p>
         </aside>
         {selectedId ? (
-          <CasePurpose
-            key={selectedId + (selectedScope ?? "")}
+          role === "none" || (!selectedCase && linkedCase?.id !== selectedId) ? (
+            <section className="support-loading" role="status">Opening case…</section>
+          ) : pendingAssignment ? (
+            <AssignmentAcknowledgment
+              key={selectedId}
+              id={selectedId}
+              assignment={pendingAssignment}
+              onAcknowledged={() => acknowledged(selectedId)}
+            />
+          ) : <CasePurpose
+            key={`${selectedId}:${selectedCase?.scope_id ?? ""}`}
             id={selectedId}
             role={role}
-            unassigned={selectedScope === null}
+            unassigned={selectedCase?.scope_id === null}
             onChanged={refresh}
             onAreaSaved={areaSaved}
           >
@@ -633,7 +637,7 @@ function CaseWorkspace({
             <p className="support-eyebrow">Private support case</p>
             <h2>Case #{id.slice(0, 8).toUpperCase()}</h2>
             <span>
-              {row.harassment_type.replaceAll("_", " ")} · Opened{" "}
+              {row.harassment_type && `${row.harassment_type.replaceAll("_", " ")} · `}Opened{" "}
               {new Date(row.created_at).toLocaleDateString()}
             </span>
             <p className="support-case-area">
@@ -642,6 +646,11 @@ function CaseWorkspace({
             {row.requested_area && row.requested_scope_id !== row.scope_id && (
               <p className="support-case-area">Requested area · {row.requested_area}</p>
             )}
+            {role === "case_worker" && row.team?.filter((person) => person.assigned_by).map((person) => (
+              <p className="support-case-area" key={person.user_id}>
+                Assigned by · <strong>{person.assigned_by}</strong>
+              </p>
+            ))}
           </div>
           <span className={`support-priority priority-${row.severity_level}`}>
             {row.severity_level} priority
@@ -796,6 +805,7 @@ function CaseWorkspace({
                 <span>
                   {person.display_name}
                   <small>Reviewed support worker</small>
+                  {role === "admin" && person.assigned_by && <small>Assigned by {person.assigned_by}</small>}
                 </span>
                 {role === "admin" && person.role === "employee" && (
                   <button
