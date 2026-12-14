@@ -20,6 +20,7 @@ import {
   NotebookPen,
   History,
   UserRoundPlus,
+  UsersRound,
   LockKeyhole,
   ArrowUpRight,
 } from "lucide-react";
@@ -283,12 +284,6 @@ function WorkspaceSession() {
                 {role !== "admin" ? "Assigned to you" : "Case queue"}
               </p>
               <h1>Support inbox</h1>
-              <Link href="/admin/team">
-                Team & assignments{" "}
-                {pendingAssignments > 0
-                  ? `· ${pendingAssignments} to acknowledge`
-                  : ""}
-              </Link>
             </div>
             <button
               className="support-icon-button"
@@ -298,6 +293,16 @@ function WorkspaceSession() {
               <RefreshCw size={17} />
             </button>
           </div>
+          <Link className="support-secondary-button support-inbox-team" href="/admin/team">
+            <UsersRound size={17} aria-hidden="true" />
+            <span className="flex-1">Team & assignments</span>
+            {pendingAssignments > 0 && (
+              <span className="support-inbox-team-count">
+                {pendingAssignments}<span className="sr-only"> to acknowledge</span>
+              </span>
+            )}
+            <ChevronRight size={15} aria-hidden="true" />
+          </Link>
           <label className="support-search">
             <Search size={16} />
             <input

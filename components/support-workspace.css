@@ -356,6 +356,29 @@
 .support-primary-button:hover {
   background: #44314f;
 }
+.support-inbox-team {
+  flex-shrink: 0;
+  min-height: 44px;
+  margin: 0 20px 14px;
+  border-color: #d9cde2;
+  background: #f5eff8;
+  text-align: left;
+}
+.support-inbox-team:hover {
+  border-color: #beaccb;
+  background: #ede4f3;
+}
+.support-inbox-team svg {
+  flex-shrink: 0;
+}
+.support-inbox-team-count {
+  min-width: 20px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #574163;
+  color: #fff;
+  text-align: center;
+}
 .support-text-button {
   border: 0;
   background: transparent;
